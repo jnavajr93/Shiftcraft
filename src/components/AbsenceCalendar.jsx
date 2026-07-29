@@ -134,10 +134,14 @@ function buildGrid(year, month) {
 
 // ─── Legend (filter chips) ────────────────────────────────────────────────────
 
-function Legend({ activeCategories, onToggle, researchTableReady, oncallConfigured }) {
+// Types visible in the legend for staff view (no personal absences)
+const STAFF_LEGEND_KEYS = new Set(['DoctorOff', 'DoctorOnCall', 'Closed', 'Research', 'OnCall']);
+
+function Legend({ activeCategories, onToggle, researchTableReady, oncallConfigured, isAdmin }) {
+  const visibleTypes = isAdmin ? SELECTABLE_TYPES : SELECTABLE_TYPES.filter(t => STAFF_LEGEND_KEYS.has(t.key));
   return (
     <div className="absence-legend">
-      {SELECTABLE_TYPES.map(t => {
+      {visibleTypes.map(t => {
         const active = activeCategories.has(t.key);
         return (
           <button
@@ -993,7 +997,7 @@ function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, o
                   borderRadius: `${isStart ? 3 : 0}px ${isEnd ? 3 : 0}px ${isEnd ? 3 : 0}px ${isStart ? 3 : 0}px`,
                   pointerEvents: 'auto',
                 }}
-                onClick={e => { e.stopPropagation(); onAbsenceClick(absence); }}
+                onClick={onAbsenceClick ? e => { e.stopPropagation(); onAbsenceClick(absence); } : undefined}
                 title={label}
               >
                 <span className="absence-bar-label">{label}</span>
@@ -1067,7 +1071,7 @@ function UpcomingPanel({ absences, closures, personByKey, todayStr, onAbsenceCli
       title: personByKey.get(a.person_name)?.name ?? a.person_name,
       detail: `${labelOf(a.type)} · ${formatRange(a.start_date, a.end_date)}`,
       note: a.partial_start ? `${a.partial_start}–${a.partial_end}` : (a.note ?? null),
-      onClick: () => onAbsenceClick(a),
+      onClick: onAbsenceClick ? () => onAbsenceClick(a) : null,
     }));
 
   const upcomingClosures = activeCategories.has('Closed')
@@ -2132,9 +2136,12 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
   const suppressClickRef = useRef(false);
   const [onCallPopover, setOnCallPopover] = useState(null); // { weekStr, rect }
 
-  // Category filter chips — all on by default (including 'Closed', 'OnCall', 'Research')
+  // Category filter chips — staff view only shows non-personal types
+  const STAFF_VISIBLE_TYPES = new Set(['DoctorOff', 'DoctorOnCall', 'Closed', 'Research', 'OnCall']);
   const [activeCategories, setActiveCategories] = useState(
-    () => new Set([...SELECTABLE_TYPES.map(t => t.key), 'Closed', 'Research', 'OnCall']),
+    () => isAdmin
+      ? new Set([...SELECTABLE_TYPES.map(t => t.key), 'Closed', 'Research', 'OnCall'])
+      : new Set(STAFF_VISIBLE_TYPES),
   );
   const toggleCategory = useCallback((key) => {
     setActiveCategories(prev => {
@@ -2720,7 +2727,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
               <div className="absence-dow-row">
                 {DOW.map(d => <div key={d} className="absence-dow-cell">{d}</div>)}
               </div>
-              <Legend activeCategories={activeCategories} onToggle={toggleCategory} researchTableReady={researchTableReady} oncallConfigured={!!(effectiveOncallSettings?.rotation?.length && effectiveOncallSettings?.anchorWeek)} />
+              <Legend activeCategories={activeCategories} onToggle={toggleCategory} researchTableReady={researchTableReady} oncallConfigured={!!(effectiveOncallSettings?.rotation?.length && effectiveOncallSettings?.anchorWeek)} isAdmin={isAdmin} />
               <div className="absence-grid">
                 {grid.map((week, wi) => (
                   <WeekRow
@@ -2733,7 +2740,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
                     todayStr={todayStr}
                     onDayClick={handleDayClick}
                     onDayDoubleClick={handleDayDoubleClick}
-                    onAbsenceClick={handleAbsenceClick}
+                    onAbsenceClick={isAdmin ? handleAbsenceClick : undefined}
                     activeCategories={activeCategories}
                     currentWeekDates={currentWeekDates}
                     dayPanelDate={dayPanel?.dateStr ?? null}
@@ -2759,7 +2766,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
               closures={allClosures}
               personByKey={personByKey}
               todayStr={todayStr}
-              onAbsenceClick={handleAbsenceClick}
+              onAbsenceClick={isAdmin ? handleAbsenceClick : null}
               activeCategories={activeCategories}
               oncallSettings={effectiveOncallSettings}
               oncallOverrides={oncallOverrides}
