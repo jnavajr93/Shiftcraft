@@ -500,6 +500,7 @@ function ObsSlotRow({ clinic, slotType, onPersonClick, matchedPersonIds, hasSear
 function StandingTaskRow({ clinic, taskDef }) {
   const { data, addTask, removeTask, assignTask } = useApp();
   const [showPicker, setShowPicker] = useState(false);
+  const [pickerPos, setPickerPos] = useState(null);
   const pickerRef = useRef(null);
   const rowRef = useRef(null);
 
@@ -534,6 +535,15 @@ function StandingTaskRow({ clinic, taskDef }) {
     return () => document.removeEventListener('mousedown', onDown);
   }, [showPicker]);
 
+  // Reposition picker when shown (fixed position to escape clinic-card overflow:hidden)
+  function openPicker() {
+    if (rowRef.current) {
+      const rect = rowRef.current.getBoundingClientRect();
+      setPickerPos({ top: rect.bottom + 2, right: window.innerWidth - rect.right });
+    }
+    setShowPicker(true);
+  }
+
   function handleCheck(e) {
     e.stopPropagation();
     if (isChecked) {
@@ -550,6 +560,8 @@ function StandingTaskRow({ clinic, taskDef }) {
         end: null,
         _standingClinicId: clinic.id,
       });
+      // Open picker immediately after checking
+      openPicker();
     }
   }
 
@@ -563,7 +575,7 @@ function StandingTaskRow({ clinic, taskDef }) {
       ref={rowRef}
       className="slot-row"
       style={{ cursor: isChecked ? 'pointer' : 'default', position: 'relative', gap: 8 }}
-      onClick={isChecked ? (e) => { e.stopPropagation(); setShowPicker(s => !s); } : undefined}
+      onClick={isChecked ? (e) => { e.stopPropagation(); if (showPicker) setShowPicker(false); else openPicker(); } : undefined}
     >
       {/* Custom dark-themed checkbox + label */}
       <div
@@ -602,12 +614,15 @@ function StandingTaskRow({ clinic, taskDef }) {
         )
       )}
 
-      {/* Staff picker dropdown */}
-      {isChecked && showPicker && (
+      {/* Staff picker dropdown — position:fixed to escape clinic-card overflow:hidden */}
+      {isChecked && showPicker && pickerPos && (
         <div
           ref={pickerRef}
           style={{
-            position: 'absolute', right: 0, top: '100%', marginTop: 2, zIndex: 200,
+            position: 'fixed',
+            top: pickerPos.top,
+            right: pickerPos.right,
+            zIndex: 400,
             background: 'var(--bg-elevated)', border: '0.5px solid var(--border-strong)',
             borderRadius: 'var(--radius)', padding: '4px 0',
             minWidth: 160, maxHeight: 220, overflowY: 'auto',
