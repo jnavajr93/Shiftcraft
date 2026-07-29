@@ -168,7 +168,7 @@ function getTooltipPosition(targetEl) {
 
 // ─── Context ───────────────────────────────────────────────────────────────
 
-const TourContext = createContext(null);
+const TourContext = createContext({ showWelcomeCard: () => {} });
 export const useTour = () => useContext(TourContext);
 
 // ─── TourProvider ──────────────────────────────────────────────────────────
