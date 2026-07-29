@@ -844,10 +844,9 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
   const [showChat, setShowChat] = useState(false);
   const [showAbsences, setShowAbsences] = useState(false);
 
-  // Close absence calendar + hover preview when manager mode is exited
+  // Close hover preview when manager mode is exited (calendar stays open)
   useEffect(() => {
     if (!isAdmin) {
-      setShowAbsences(false);
       setShowPreview(false);
       clearTimeout(hoverTimerRef.current);
     }
@@ -1141,9 +1140,8 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
           <button
             ref={weekLabelRef}
             data-tour="week-nav"
-            className={`topbar-week-label${isAdmin ? '' : ' topbar-week-label--staff'}`}
+            className="topbar-week-label"
             onClick={() => {
-              if (!isAdmin) return;
               clearTimeout(hoverTimerRef.current);
               setShowPreview(false);
               setShowAbsences(s => !s);
@@ -1157,23 +1155,13 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
               clearTimeout(hoverTimerRef.current);
               hoverTimerRef.current = setTimeout(() => setShowPreview(false), 200);
             }}
-            aria-label={isAdmin ? 'Open absence calendar' : undefined}
+            aria-label="Open calendar"
           >
-            {isAdmin ? (
-              <span
-                className={`topbar-absence-cal-icon${showAbsences ? ' topbar-absence-cal-icon--active' : ''}`}
-                role="button"
-                tabIndex={0}
-                title="Absence calendar"
-                aria-label="Absence calendar"
-                onClick={e => { e.stopPropagation(); clearTimeout(hoverTimerRef.current); setShowPreview(false); setShowAbsences(s => !s); }}
-                onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); clearTimeout(hoverTimerRef.current); setShowPreview(false); setShowAbsences(s => !s); } }}
-              >
-                <Calendar size={19} strokeWidth={1.5} style={{ flexShrink: 0 }} />
-              </span>
-            ) : (
-              <Calendar size={13} style={{ opacity: 0.45, flexShrink: 0 }} />
-            )}
+            <span
+              className={`topbar-absence-cal-icon${showAbsences ? ' topbar-absence-cal-icon--active' : ''}`}
+            >
+              <Calendar size={19} strokeWidth={1.5} style={{ flexShrink: 0 }} />
+            </span>
             {isCurrentWeek && <span className="topbar-week-dot" title="Current week" />}
             Week of {weekLabel}
           </button>
@@ -1482,7 +1470,7 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
       )}
       {showLog && <ChangeLogDrawer onClose={() => setShowLog(false)} />}
       {showChat && <ChatPanel onClose={() => setShowChat(false)} />}
-      {isAdmin && showAbsences && (
+      {showAbsences && (
         <AbsenceCalendar
           onClose={() => setShowAbsences(false)}
           currentWeek={currentWeek}

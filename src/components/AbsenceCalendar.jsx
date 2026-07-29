@@ -19,6 +19,7 @@ export const ABSENCE_TYPES = [
   // are remapped to 'Approved' at display time via LEGACY_REMAP below.
   { key: 'Partial',   label: 'Approved Time Off',   short: 'Approved', color: '#22c55e', hidden: true },
   { key: 'DoctorOff', label: 'Doctor Off',          short: 'Dr. Off',  color: '#22b8cf' },
+  { key: 'DoctorOnCall', label: 'Dr. On Call',      short: 'Dr. On Call', color: '#0ea5e9' },
 ];
 
 // Types available for selection in the add/edit form and shown in the legend
@@ -456,7 +457,8 @@ function AbsenceModal({ mode, initStart, initEnd, initType, absence, people, abs
   const savingRef = useRef(false);
 
   const handleTypeSelect = (newType) => {
-    if ((type === 'DoctorOff') !== (newType === 'DoctorOff')) setPersonKey('');
+    const isDoctorType = (t) => t === 'DoctorOff' || t === 'DoctorOnCall';
+    if (isDoctorType(type) !== isDoctorType(newType)) setPersonKey('');
     setType(newType);
   };
 
@@ -519,8 +521,8 @@ function AbsenceModal({ mode, initStart, initEnd, initType, absence, people, abs
 
           {/* Person / Doctor picker */}
           <div>
-            <label className="setup-label">{type === 'DoctorOff' ? 'Doctor' : 'Person'}</label>
-            {type === 'DoctorOff' ? (
+            <label className="setup-label">{(type === 'DoctorOff' || type === 'DoctorOnCall') ? 'Doctor' : 'Person'}</label>
+            {(type === 'DoctorOff' || type === 'DoctorOnCall') ? (
               <PersonTypeahead
                 value={personKey}
                 onChange={setPersonKey}
@@ -839,8 +841,9 @@ function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, o
   const prevOnCallResult = ((showOncallPanel || showOnCallBar) && oncallSettings && prevWeekStr)
     ? getOnCallForWeek(prevWeekStr, oncallSettings, oncallOverrides ?? [])
     : null;
-  const isBlockStart = !!(showOncallPanel && onCallResult &&
-    onCallResult.person !== prevOnCallResult?.person);
+  const isBlockStart = !!(onCallResult &&
+    onCallResult.person !== prevOnCallResult?.person &&
+    (showOncallPanel || showOnCallBar));
   const onCallNameKey = isBlockStart ? onCallResult?.person?.trim()?.toLowerCase() : null;
   const personColor = onCallNameKey
     ? (people ?? []).find(p => p.name.trim().toLowerCase() === onCallNameKey)?.color ?? ONCALL_COLOR
@@ -1173,7 +1176,7 @@ function UpcomingPanel({ absences, closures, personByKey, todayStr, onAbsenceCli
 
 // ─── Day panel (anchored near clicked cell) ───────────────────────────────────
 
-function DayPanel({ dateStr, rect, absences, personByKey, holidayDetail, dayClosures, isAdmin, managerInitials, onClose, onJumpAndClose, onAddAbsence, onAddDoctorOff, onAbsenceClick, onToggleHolidayOpen, onMoveHoliday, onResetMove, onSetHolidayScope, onAddClosure, onDeleteClosure, onAddResearch, researchTableReady }) {
+function DayPanel({ dateStr, rect, absences, personByKey, holidayDetail, dayClosures, isAdmin, managerInitials, onClose, onJumpAndClose, onAddAbsence, onAddDoctorOff, onAddDoctorOnCall, onAbsenceClick, onToggleHolidayOpen, onMoveHoliday, onResetMove, onSetHolidayScope, onAddClosure, onDeleteClosure, onAddResearch, researchTableReady }) {
   const dayAbsences = absences.filter(a => a.start_date <= dateStr && a.end_date >= dateStr);
   const d = parseUTC(dateStr);
   const dateLabel = `${DOW[d.getUTCDay()]}, ${MONTHS[d.getUTCMonth()].slice(0, 3)} ${d.getUTCDate()}`;
@@ -1446,7 +1449,11 @@ function DayPanel({ dateStr, rect, absences, personByKey, holidayDetail, dayClos
           const person = personByKey.get(a.person_name);
           const color = colorOf(a.type);
           return (
-            <div key={a.id} className="day-panel-absence-item" onClick={() => onAbsenceClick(a)}>
+            <div
+              key={a.id}
+              className={`day-panel-absence-item${onAbsenceClick ? '' : ' day-panel-absence-item--static'}`}
+              onClick={onAbsenceClick ? () => onAbsenceClick(a) : undefined}
+            >
               <span className="day-panel-dot" style={{ background: color }} />
               <span className="day-panel-name">{person?.name ?? a.person_name}</span>
               <span className="day-panel-type" style={{ color }}>{shortOf(a.type)}</span>
@@ -1457,14 +1464,16 @@ function DayPanel({ dateStr, rect, absences, personByKey, holidayDetail, dayClos
 
       <div className="day-panel-actions">
         {/* Fully stacked — each button 100% width, nothing clips regardless of panel width */}
-        {/* Ordered by frequency of use: Add Absence · Doctor Off · Research · Clinic Closed */}
-        <button
-          className="btn btn-pill btn-primary"
-          style={{ fontSize: 11, minHeight: 26, gap: 4, width: '100%' }}
-          onClick={() => onAddAbsence(dateStr)}
-        >
-          <Plus size={11} /> Add Absence
-        </button>
+        {/* Ordered by frequency of use: Add Absence · Doctor Off · Dr. On Call · Research · Clinic Closed */}
+        {isAdmin && (
+          <button
+            className="btn btn-pill btn-primary"
+            style={{ fontSize: 11, minHeight: 26, gap: 4, width: '100%' }}
+            onClick={() => onAddAbsence(dateStr)}
+          >
+            <Plus size={11} /> Add Absence
+          </button>
+        )}
         {isAdmin && (
           <button
             className="btn btn-pill"
@@ -1472,6 +1481,15 @@ function DayPanel({ dateStr, rect, absences, personByKey, holidayDetail, dayClos
             onClick={() => onAddDoctorOff(dateStr)}
           >
             <Plus size={11} /> Doctor Off
+          </button>
+        )}
+        {isAdmin && (
+          <button
+            className="btn btn-pill"
+            style={{ fontSize: 11, minHeight: 26, gap: 4, color: colorOf('DoctorOnCall'), borderColor: colorOf('DoctorOnCall'), width: '100%' }}
+            onClick={() => onAddDoctorOnCall(dateStr)}
+          >
+            <Plus size={11} /> Dr. On Call
           </button>
         )}
         {isAdmin && researchTableReady !== false && (
@@ -2548,6 +2566,11 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
     setModal({ mode: 'add', initStart: ds, initEnd: ds, initType: 'DoctorOff' });
   }, []);
 
+  const handleAddDoctorOnCall = useCallback((ds) => {
+    setDayPanel(null);
+    setModal({ mode: 'add', initStart: ds, initEnd: ds, initType: 'DoctorOnCall' });
+  }, []);
+
   const handleAddResearch = useCallback((dateStr) => {
     setDayPanel(null);
     setResearchModal({ mode: 'add', initDate: dateStr });
@@ -2678,7 +2701,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
             <History size={13} />
             {view === 'history' ? 'Calendar' : 'History'}
           </button>
-          {view === 'calendar' && (
+          {isAdmin && view === 'calendar' && (
             <button
               className="btn btn-pill"
               style={{ fontSize: 11, minHeight: 26, padding: '2px 10px', gap: 4 }}
@@ -2824,7 +2847,8 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
             setModal({ mode: 'add', initStart: ds, initEnd: ds });
           }}
           onAddDoctorOff={isAdmin ? handleAddDoctorOff : undefined}
-          onAbsenceClick={handleAbsenceClick}
+          onAddDoctorOnCall={isAdmin ? handleAddDoctorOnCall : undefined}
+          onAbsenceClick={isAdmin ? handleAbsenceClick : undefined}
           onToggleHolidayOpen={handleToggleHolidayOpen}
           onMoveHoliday={handleMoveHoliday}
           onResetMove={handleResetMove}
