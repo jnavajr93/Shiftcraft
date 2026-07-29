@@ -501,7 +501,7 @@ function StandingTaskRow({ clinic, taskDef }) {
   const { data, addTask, removeTask, assignTask } = useApp();
   const [showPicker, setShowPicker] = useState(false);
   const pickerRef = useRef(null);
-  const chipRef = useRef(null);
+  const rowRef = useRef(null);
 
   const existingTask = useMemo(
     () => (data.additionalTasks ?? []).find(
@@ -511,15 +511,11 @@ function StandingTaskRow({ clinic, taskDef }) {
   );
   const isChecked = !!existingTask;
 
-  // People currently assigned to any slot in this clinic
-  const assigneePeople = useMemo(() => {
-    const ids = new Set();
-    for (const val of Object.values(clinic.slots ?? {})) {
-      const pid = getSlotPersonId(val);
-      if (pid) ids.add(pid);
-    }
-    return [...ids].map(id => data.people.find(p => p.id === id)).filter(Boolean);
-  }, [clinic.slots, data.people]);
+  // All tech staff available for assignment
+  const techPeople = useMemo(() =>
+    (data.people ?? []).filter(p => (p.staffType ?? 'tech') === 'tech'),
+    [data.people]
+  );
 
   const assignedPerson = existingTask?.assignedPersonId
     ? data.people.find(p => p.id === existingTask.assignedPersonId) ?? null
@@ -530,7 +526,7 @@ function StandingTaskRow({ clinic, taskDef }) {
     if (!showPicker) return;
     function onDown(e) {
       if (pickerRef.current && !pickerRef.current.contains(e.target) &&
-          chipRef.current && !chipRef.current.contains(e.target)) {
+          rowRef.current && !rowRef.current.contains(e.target)) {
         setShowPicker(false);
       }
     }
@@ -563,71 +559,69 @@ function StandingTaskRow({ clinic, taskDef }) {
   }
 
   return (
-    <div className="standing-task-row" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '3px 8px', minHeight: 26 }}>
-      <input
-        type="checkbox"
-        checked={isChecked}
-        onChange={handleCheck}
-        onClick={e => e.stopPropagation()}
-        style={{ flexShrink: 0, cursor: 'pointer', accentColor: 'var(--accent)' }}
-      />
-      <span style={{ fontSize: 11, color: isChecked ? 'var(--text-primary)' : 'var(--text-muted)', flex: 1, minWidth: 0 }}>
-        {taskDef.label}
-      </span>
-      {isChecked && (
-        <div style={{ position: 'relative' }}>
-          <div
-            ref={chipRef}
-            className="person-chip"
-            style={{ cursor: 'pointer', fontSize: 11, padding: '2px 6px', opacity: assignedPerson ? 1 : 0.55 }}
-            onClick={e => { e.stopPropagation(); setShowPicker(s => !s); }}
-            title={assignedPerson ? `Assigned: ${assignedPerson.name}` : 'Assign staff'}
-          >
-            {assignedPerson ? (
-              <>
-                <div className="dot" style={{ background: assignedPerson.color }} />
-                {assignedPerson.name}
-              </>
-            ) : (
-              <span style={{ fontStyle: 'italic' }}>Assign</span>
-            )}
-          </div>
-          {showPicker && (
-            <div
-              ref={pickerRef}
-              style={{
-                position: 'absolute', right: 0, top: '100%', marginTop: 4, zIndex: 200,
-                background: 'var(--surface)', border: '1px solid var(--border)',
-                borderRadius: 6, padding: 4, minWidth: 120, boxShadow: '0 4px 12px rgba(0,0,0,0.18)',
-              }}
-              onClick={e => e.stopPropagation()}
-            >
-              {assignedPerson && (
-                <div
-                  className="standing-task-pick-option"
-                  style={{ padding: '4px 8px', fontSize: 11, cursor: 'pointer', color: 'var(--text-muted)', fontStyle: 'italic' }}
-                  onClick={() => handlePickPerson(null)}
-                >
-                  Unassign
-                </div>
-              )}
-              {assigneePeople.length === 0 && (
-                <div style={{ padding: '4px 8px', fontSize: 11, color: 'var(--text-muted)', fontStyle: 'italic' }}>
-                  No staff assigned yet
-                </div>
-              )}
-              {assigneePeople.map(person => (
-                <div
-                  key={person.id}
-                  className="standing-task-pick-option"
-                  style={{ padding: '4px 8px', fontSize: 11, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6, borderRadius: 4 }}
-                  onClick={() => handlePickPerson(person.id)}
-                >
-                  <div className="dot" style={{ background: person.color }} />
-                  {person.name}
-                </div>
-              ))}
+    <div
+      ref={rowRef}
+      className="slot-row"
+      style={{ cursor: isChecked ? 'pointer' : 'default', position: 'relative' }}
+      onClick={isChecked ? (e) => { e.stopPropagation(); setShowPicker(s => !s); } : undefined}
+    >
+      <div className="slot-label-col">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <input
+            type="checkbox"
+            checked={isChecked}
+            onChange={handleCheck}
+            onClick={e => e.stopPropagation()}
+            style={{ flexShrink: 0, cursor: 'pointer', accentColor: 'var(--accent)', width: 13, height: 13 }}
+          />
+          <div className="slot-label">{taskDef.label}</div>
+        </div>
+      </div>
+      <div className="slot-content">
+        {isChecked && (
+          assignedPerson ? (
+            <div className="person-chip">
+              <div className="dot" style={{ background: assignedPerson.color }} />
+              {assignedPerson.name}
             </div>
+          ) : (
+            <div className="slot-empty" style={{ fontStyle: 'italic' }}>Assign staff…</div>
+          )
+        )}
+      </div>
+      {isChecked && showPicker && (
+        <div
+          ref={pickerRef}
+          style={{
+            position: 'absolute', right: 0, top: '100%', marginTop: 2, zIndex: 200,
+            background: 'var(--bg-elevated)', border: '0.5px solid var(--border-strong)',
+            borderRadius: 'var(--radius)', padding: '4px 0',
+            minWidth: 160, maxHeight: 220, overflowY: 'auto',
+            boxShadow: '0 4px 16px rgba(0,0,0,0.22)',
+          }}
+          onClick={e => e.stopPropagation()}
+        >
+          {assignedPerson && (
+            <div
+              className="search-suggestion"
+              style={{ color: 'var(--text-muted)', fontStyle: 'italic', fontSize: 12 }}
+              onMouseDown={e => { e.preventDefault(); handlePickPerson(null); }}
+            >
+              Unassign
+            </div>
+          )}
+          {techPeople.map(person => (
+            <div
+              key={person.id}
+              className="search-suggestion"
+              onMouseDown={e => { e.preventDefault(); handlePickPerson(person.id); }}
+            >
+              <div className="dot" style={{ background: person.color }} />
+              {person.name}
+            </div>
+          ))}
+          {techPeople.length === 0 && (
+            <div style={{ padding: '6px 12px', fontSize: 12, color: 'var(--text-muted)' }}>No tech staff</div>
           )}
         </div>
       )}
