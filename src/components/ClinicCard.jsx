@@ -586,13 +586,13 @@ function StandingTaskRow({ clinic, taskDef }) {
           onClick={handleCheck}
           style={{
             width: 13, height: 13, flexShrink: 0, cursor: 'pointer',
-            border: `1.5px solid ${isChecked ? 'var(--text-primary)' : 'var(--border-strong)'}`,
+            border: `1.5px solid ${isChecked ? '#22c55e' : 'var(--border-strong)'}`,
             borderRadius: 2,
-            background: isChecked ? 'var(--text-primary)' : 'transparent',
+            background: isChecked ? '#22c55e' : 'transparent',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
           }}
         >
-          {isChecked && <Check size={9} style={{ color: 'var(--bg-card)', strokeWidth: 3 }} />}
+          {isChecked && <Check size={9} style={{ color: '#fff', strokeWidth: 3 }} />}
         </div>
         <div className="slot-label">{taskDef.label}</div>
       </div>
