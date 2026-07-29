@@ -19,9 +19,22 @@ const EXPORT_VERSION = 'shiftcraft-v1';
 
 const GRADE_OPTIONS = ['A', 'B', 'C', 'T'];
 const PRESET_COLORS = [
-  '#2563eb','#16a34a','#0891b2','#db2777','#9333ea',
-  '#ea580c','#65a30d','#0d9488','#c026d3','#0284c7','#7c3aed',
-  '#b45309','#0f766e','#7e22ce','#be185d','#166534','#1d4ed8',
+  // Blues
+  '#2563eb','#1d4ed8','#1e40af','#3b82f6','#60a5fa','#0284c7','#0369a1','#075985',
+  // Teals / Cyans
+  '#0891b2','#0e7490','#155e75','#0d9488','#0f766e','#134e4a','#06b6d4','#22d3ee',
+  // Greens
+  '#16a34a','#15803d','#166534','#65a30d','#4d7c0f','#3f6212','#22c55e','#86efac',
+  // Purples / Violets
+  '#9333ea','#7c3aed','#6d28d9','#7e22ce','#5b21b6','#4c1d95','#a855f7','#c084fc',
+  // Pinks / Roses
+  '#db2777','#be185d','#9d174d','#c026d3','#a21caf','#86198f','#ec4899','#f472b6',
+  // Reds / Oranges
+  '#dc2626','#b91c1c','#991b1b','#ea580c','#c2410c','#9a3412','#f97316','#fb923c',
+  // Ambers / Browns
+  '#b45309','#92400e','#78350f','#d97706','#f59e0b','#fbbf24',
+  // Slates / Indigos
+  '#4338ca','#3730a3','#312e81','#6366f1','#818cf8','#475569','#334155',
 ];
 
 const DEFAULT_HOURS = { 'Full-time': 38, 'Part-time': 32, 'PRN': 0 };
@@ -367,24 +380,20 @@ function PersonCard({ person, providers, locations }) {
                 }}
                 onClick={e => e.stopPropagation()}
               >
-                {PRESET_COLORS.map(c => {
-                  const isTaken = takenColors.has(c) && c !== person.color;
-                  return (
-                    <button
-                      key={c}
-                      onClick={() => { up('color', c); setShowColorPicker(false); }}
-                      title={isTaken ? `${c} (already in use)` : c}
-                      style={{
-                        width: 24, height: 24, borderRadius: '50%', background: c,
-                        border: person.color === c ? '2.5px solid var(--text-primary)' : '2px solid transparent',
-                        outline: person.color === c ? '2px solid var(--bg-elevated)' : 'none',
-                        outlineOffset: -4, cursor: 'pointer', flexShrink: 0,
-                        boxShadow: 'inset 0 0 0 1px rgba(0,0,0,0.12)',
-                        opacity: isTaken ? 0.25 : 1,
-                      }}
-                    />
-                  );
-                })}
+                {PRESET_COLORS.filter(c => !takenColors.has(c) || c === person.color).map(c => (
+                  <button
+                    key={c}
+                    onClick={() => { up('color', c); setShowColorPicker(false); }}
+                    title={c}
+                    style={{
+                      width: 24, height: 24, borderRadius: '50%', background: c,
+                      border: person.color === c ? '2.5px solid var(--text-primary)' : '2px solid transparent',
+                      outline: person.color === c ? '2px solid var(--bg-elevated)' : 'none',
+                      outlineOffset: -4, cursor: 'pointer', flexShrink: 0,
+                      boxShadow: 'inset 0 0 0 1px rgba(0,0,0,0.12)',
+                    }}
+                  />
+                ))}
               </div>
             );
           })()}
@@ -810,24 +819,20 @@ function AddPersonModal({ onClose, existingPeople, providers, locations, default
           <div className="form-group" style={{ marginBottom: 0 }}>
             <label className="form-label">Color</label>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {PRESET_COLORS.map(c => {
-                const isTaken = takenColorsAdd.has(c) && c !== form.color;
-                return (
-                  <button
-                    key={c}
-                    onClick={() => set('color', c)}
-                    title={isTaken ? `${c} (already in use)` : c}
-                    style={{
-                      width: 26, height: 26, borderRadius: '50%', background: c,
-                      border: form.color === c ? '2.5px solid var(--text-primary)' : '2px solid transparent',
-                      outline: form.color === c ? '2px solid var(--bg-elevated)' : 'none',
-                      outlineOffset: -4, cursor: 'pointer', flexShrink: 0,
-                      boxShadow: 'inset 0 0 0 1px rgba(0,0,0,0.12)',
-                      opacity: isTaken ? 0.25 : 1,
-                    }}
-                  />
-                );
-              })}
+              {PRESET_COLORS.filter(c => !takenColorsAdd.has(c) || c === form.color).map(c => (
+                <button
+                  key={c}
+                  onClick={() => set('color', c)}
+                  title={c}
+                  style={{
+                    width: 26, height: 26, borderRadius: '50%', background: c,
+                    border: form.color === c ? '2.5px solid var(--text-primary)' : '2px solid transparent',
+                    outline: form.color === c ? '2px solid var(--bg-elevated)' : 'none',
+                    outlineOffset: -4, cursor: 'pointer', flexShrink: 0,
+                    boxShadow: 'inset 0 0 0 1px rgba(0,0,0,0.12)',
+                  }}
+                />
+              ))}
             </div>
           </div>
 
