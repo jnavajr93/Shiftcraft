@@ -1041,7 +1041,7 @@ function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, o
         </div>
       )}
       {/* On-call block-start tag — shown only when On Call panel is open, once per block */}
-      {isBlockStart && rowWeekStr && onCallResult && (
+      {isAdmin && isBlockStart && rowWeekStr && onCallResult && (
         <div
           className={`absence-oncall-chip${onCallResult.isOverride ? ' absence-oncall-chip--override' : ''}`}
           title={`On call: ${onCallResult.person}${onCallResult.isOverride ? ' (override)' : ''}${hasAbsenceConflict ? ' · Has absence this week' : ''}`}
@@ -1181,7 +1181,7 @@ function UpcomingPanel({ absences, closures, personByKey, todayStr, onAbsenceCli
 
 // ─── Day panel (anchored near clicked cell) ───────────────────────────────────
 
-function DayPanel({ dateStr, rect, absences, personByKey, holidayDetail, dayClosures, isAdmin, managerInitials, onClose, onJumpAndClose, onAddAbsence, onAddDoctorOff, onAddDoctorOnCall, onAddTechOnCall, onAbsenceClick, onToggleHolidayOpen, onMoveHoliday, onResetMove, onSetHolidayScope, onAddClosure, onDeleteClosure, onAddResearch, researchTableReady }) {
+function DayPanel({ dateStr, rect, absences, personByKey, holidayDetail, dayClosures, isAdmin, managerInitials, onClose, onJumpAndClose, onAddAbsence, onAddRequest, onAddDoctorOff, onAddDoctorOnCall, onAddTechOnCall, onAbsenceClick, onToggleHolidayOpen, onMoveHoliday, onResetMove, onSetHolidayScope, onAddClosure, onDeleteClosure, onAddResearch, researchTableReady }) {
   const dayAbsences = absences.filter(a => a.start_date <= dateStr && a.end_date >= dateStr);
   const d = parseUTC(dateStr);
   const dateLabel = `${DOW[d.getUTCDay()]}, ${MONTHS[d.getUTCMonth()].slice(0, 3)} ${d.getUTCDate()}`;
@@ -1469,7 +1469,7 @@ function DayPanel({ dateStr, rect, absences, personByKey, holidayDetail, dayClos
 
       <div className="day-panel-actions">
         {/* Fully stacked — each button 100% width, nothing clips regardless of panel width */}
-        {/* Ordered by frequency of use: Add Absence · Doctor Off · Dr. On Call · Research · Clinic Closed */}
+        {/* Ordered by frequency of use: Add Absence · Request · Doctor Off · Dr. On Call · Tech On Call · Research · Clinic Closed */}
         {isAdmin && (
           <button
             className="btn btn-pill btn-primary"
@@ -1477,6 +1477,15 @@ function DayPanel({ dateStr, rect, absences, personByKey, holidayDetail, dayClos
             onClick={() => onAddAbsence(dateStr)}
           >
             <Plus size={11} /> Add Absence
+          </button>
+        )}
+        {isAdmin && onAddRequest && (
+          <button
+            className="btn btn-pill"
+            style={{ fontSize: 11, minHeight: 26, gap: 4, color: colorOf('Request'), borderColor: colorOf('Request'), width: '100%' }}
+            onClick={() => onAddRequest(dateStr)}
+          >
+            <Plus size={11} /> Request
           </button>
         )}
         {isAdmin && (
@@ -2593,6 +2602,11 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
     setModal({ mode: 'add', initStart: ds, initEnd: ds, initType: 'TechOnCall' });
   }, []);
 
+  const handleAddRequest = useCallback((ds) => {
+    setDayPanel(null);
+    setModal({ mode: 'add', initStart: ds, initEnd: ds, initType: 'Request' });
+  }, []);
+
   const handleAddResearch = useCallback((dateStr) => {
     setDayPanel(null);
     setResearchModal({ mode: 'add', initDate: dateStr });
@@ -2868,6 +2882,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
             setDayPanel(null);
             setModal({ mode: 'add', initStart: ds, initEnd: ds });
           }}
+          onAddRequest={isAdmin ? handleAddRequest : undefined}
           onAddDoctorOff={isAdmin ? handleAddDoctorOff : undefined}
           onAddDoctorOnCall={isAdmin ? handleAddDoctorOnCall : undefined}
           onAddTechOnCall={isAdmin ? handleAddTechOnCall : undefined}
