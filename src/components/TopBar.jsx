@@ -709,7 +709,7 @@ function HoverPreview({ anchorRef, absences, currentWeek, people, calendarOverri
           if (r) {
             const pColor = byName.get(r.person.trim().toLowerCase())?.color ?? HP_ONCALL;
             evts.push({ key: `oc-${wk}`, date: monStr, color: pColor,
-              name: r.person, detail: `On Call${r.isOverride ? ' ↩' : ''}` });
+              name: r.person, detail: `Tech On Call${r.isOverride ? ' ↩' : ''}` });
           }
         }
       }

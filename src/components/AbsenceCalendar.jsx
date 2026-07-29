@@ -19,7 +19,7 @@ export const ABSENCE_TYPES = [
   { key: 'Partial',      label: 'Approved Time Off',   short: 'Approved',   color: '#22c55e', hidden: true },
   { key: 'DoctorOff',    label: 'Doctor Off',          short: 'Dr. Off',    color: '#22b8cf' },
   { key: 'DoctorOnCall', label: 'Dr. On Call',         short: 'Dr. On Call', color: '#6366f1' },
-  { key: 'TechOnCall',   label: 'Tech On Call',        short: 'Tech OC',    color: '#ec4899' },
+  { key: 'TechOnCall',   label: 'Doctor On Call',      short: 'Dr. OC',     color: '#ec4899' },
 ];
 
 // Types available for selection in the add/edit form and shown in the legend
@@ -184,7 +184,7 @@ function Legend({ activeCategories, onToggle, researchTableReady, oncallConfigur
           title={activeCategories.has('OnCall') ? 'Hide On-Call Schedule' : 'Show On-Call Schedule'}
         >
           <span className="absence-legend-dot" style={{ background: ONCALL_COLOR }} />
-          <span>On Call</span>
+          <span>Tech On Call</span>
         </button>
       )}
     </div>
@@ -935,9 +935,9 @@ function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, o
                 borderRadius: 3,
                 opacity: 0.88,
               }}
-              title={`On Call: ${onCallResult.person}${onCallResult.isOverride ? ' (Override)' : ''}`}
+              title={`Tech On Call: ${onCallResult.person}${onCallResult.isOverride ? ' (Override)' : ''}`}
             >
-              <span className="absence-bar-label">{onCallResult.person} · On Call{onCallResult.isOverride ? ' · Override' : ''}</span>
+              <span className="absence-bar-label">{onCallResult.person} · Tech On Call{onCallResult.isOverride ? ' · Override' : ''}</span>
             </div>
           )}
           {/* Closure bars (holidays + office-closed); may span multiple days */}
@@ -1116,7 +1116,7 @@ function UpcomingPanel({ absences, closures, personByKey, todayStr, onAbsenceCli
             date: monStr,
             color: pColor,
             title: result.person,
-            detail: `Tech On Call · ${wk.replace('-W', ' W')}${result.isOverride ? ' (override)' : ''}`,
+            detail: `Tech On Call · ${wk.replace('-W', ' W')}${result.isOverride ? ' (override)' : ''} (rotation)`,
             note: null,
             onClick: null,
           });
@@ -1512,7 +1512,7 @@ function DayPanel({ dateStr, rect, absences, personByKey, holidayDetail, dayClos
             style={{ fontSize: 11, minHeight: 26, gap: 4, color: colorOf('TechOnCall'), borderColor: colorOf('TechOnCall'), width: '100%' }}
             onClick={() => onAddTechOnCall(dateStr)}
           >
-            <Plus size={11} /> Tech On Call
+            <Plus size={11} /> Doctor On Call
           </button>
         )}
         {isAdmin && researchTableReady !== false && (
@@ -1975,7 +1975,7 @@ function OnCallWeekPopover({ weekStr, rect, settings, overrides, eligiblePool, o
   return (
     <div className="oncall-popover" style={{ top, left, width: popoverWidth }} onClick={e => e.stopPropagation()}>
       <div className="oncall-popover-header">
-        <span style={{ fontWeight: 600, fontSize: 13 }}>On Call · {weekStr.replace('-W', ' W')}</span>
+        <span style={{ fontWeight: 600, fontSize: 13 }}>Tech On Call · {weekStr.replace('-W', ' W')}</span>
         <button className="btn btn-icon" style={{ minHeight: 24, padding: '2px 4px' }} onClick={onClose}>
           <X size={13} />
         </button>
@@ -2709,10 +2709,10 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
               className={`btn btn-pill topbar-mobile-hidden${showOncallPanel ? ' active' : ''}`}
               style={{ fontSize: 11, minHeight: 26, padding: '2px 10px', gap: 4 }}
               onClick={() => setShowOncallPanel(s => !s)}
-              title={showOncallPanel ? 'Close On-Call Panel' : 'Manage On-Call Rotation'}
+              title={showOncallPanel ? 'Close Tech On-Call Panel' : 'Manage Tech On-Call Rotation'}
             >
               <PhoneCall size={13} />
-              On Call
+              Tech On Call
             </button>
           )}
           {/* Roster button — manager only */}
