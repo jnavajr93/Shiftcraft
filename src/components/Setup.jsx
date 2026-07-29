@@ -271,14 +271,8 @@ function PersonCard({ person, providers, locations }) {
       return;
     }
     const dup = checkExactDuplicate(trimmed, person.staffType, data.people, person.id);
-    if (dup === 'third-card') {
-      setNameError(`"${trimmed}" already has both a tech and admin card — cannot add a third`);
-      setEditName(person.name);
-      setNearMatchWarning(null);
-      return;
-    }
     if (dup === 'same-role') {
-      const role = (person.staffType ?? 'tech') !== 'admin' ? 'Tech' : 'Admin';
+      const role = person.staffType === 'admin' ? 'Admin' : person.staffType === 'triage' ? 'Triage' : 'Tech';
       setNameError(`A ${role} staff member named "${trimmed}" already exists`);
       setEditName(person.name);
       setNearMatchWarning(null);
@@ -616,15 +610,16 @@ function AddPersonModal({ onClose, existingPeople, providers, locations, default
   const [linkPerson, setLinkPerson] = useState(false);
   const [nearMatchWarning, setNearMatchWarning] = useState([]); // non-blocking near-match warning
 
-  // Detect a same-name person in the OTHER staff type (enables the link checkbox)
+  // Detect same-name persons in OTHER staff types (enables the link checkbox)
   const trimmedNameLower = form.name.trim().toLowerCase();
-  const otherStaffType = form.staffType === 'admin' ? 'tech' : 'admin';
-  const matchingOtherType = trimmedNameLower
-    ? (existingPeople.find(p =>
+  const matchingOtherTypes = trimmedNameLower
+    ? existingPeople.filter(p =>
         p.name.trim().toLowerCase() === trimmedNameLower &&
-        (p.staffType ?? 'tech') === otherStaffType
-      ) ?? null)
-    : null;
+        (p.staffType ?? 'tech') !== (form.staffType ?? 'tech')
+      )
+    : [];
+  // Primary match for linking (first found); linking is 1-to-1 per pair
+  const matchingOtherType = matchingOtherTypes[0] ?? null;
 
   const set = (field, val) => setForm(f => ({ ...f, [field]: val }));
   const setEmploymentType = (et) => setForm(f => ({ ...f, employmentType: et, targetHours: DEFAULT_HOURS[et] ?? 0 }));
@@ -642,13 +637,9 @@ function AddPersonModal({ onClose, existingPeople, providers, locations, default
       return false;
     }
     const dup = checkExactDuplicate(trimmed, form.staffType, existingPeople);
-    if (dup === 'third-card') {
-      setNameError(`"${trimmed}" already has both a tech and admin card — cannot add a third`);
-      triggerShake();
-      return false;
-    }
     if (dup === 'same-role') {
-      setNameError('A staff member with this name already exists in this section');
+      const role = form.staffType === 'admin' ? 'Admin' : form.staffType === 'triage' ? 'Triage' : 'Tech';
+      setNameError(`A ${role} staff member with this name already exists`);
       triggerShake();
       return false;
     }
@@ -743,16 +734,30 @@ function AddPersonModal({ onClose, existingPeople, providers, locations, default
                 </div>
               </div>
             )}
-            {matchingOtherType && (
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, cursor: 'pointer', fontSize: 13, color: 'var(--text-secondary)' }}>
-                <input
-                  type="checkbox"
-                  checked={linkPerson}
-                  onChange={e => setLinkPerson(e.target.checked)}
-                  style={{ width: 15, height: 15, cursor: 'pointer', flexShrink: 0 }}
-                />
-                Same Person As <strong style={{ color: 'var(--text-primary)' }}>{matchingOtherType.name}</strong> In {matchingOtherType.staffType === 'admin' ? 'Admin' : 'Tech'}? Link Their Hours
-              </label>
+            {matchingOtherTypes.length > 0 && (
+              <div style={{ marginTop: 8, padding: '8px 10px', background: 'var(--amber-bg, rgba(245,158,11,0.08))', borderRadius: 6, border: '0.5px solid rgba(245,158,11,0.3)' }}>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                  A staff card with this name already exists:
+                </div>
+                {matchingOtherTypes.map(p => {
+                  const typeLabel = p.staffType === 'admin' ? 'Admin' : p.staffType === 'triage' ? 'Triage' : 'Tech';
+                  return (
+                    <div key={p.id} style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 4 }}>
+                      <span className="dot" style={{ background: p.color, display: 'inline-block', width: 8, height: 8, borderRadius: '50%', marginRight: 6 }} />
+                      <strong style={{ color: 'var(--text-primary)' }}>{p.name}</strong> · {typeLabel}
+                    </div>
+                  );
+                })}
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, cursor: 'pointer', fontSize: 13, color: 'var(--text-secondary)' }}>
+                  <input
+                    type="checkbox"
+                    checked={linkPerson}
+                    onChange={e => setLinkPerson(e.target.checked)}
+                    style={{ width: 15, height: 15, cursor: 'pointer', flexShrink: 0 }}
+                  />
+                  Same individual — link hours &amp; schedule together
+                </label>
+              </div>
             )}
           </div>
 

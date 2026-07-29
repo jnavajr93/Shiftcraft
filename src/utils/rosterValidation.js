@@ -2,9 +2,8 @@
  * Roster identity validation utilities.
  *
  * Identity model: personKey = name.trim().toLowerCase().
- * Allowed pairing: one tech card + one admin card per personKey (Hailey, Katina).
- * Blocked: two cards of the same role under the same personKey (accidental merge).
- * Blocked: a third card for any personKey (beyond one tech + one admin).
+ * Allowed: one tech card + one admin card + one triage card per personKey.
+ * Blocked: two cards of the same staffType under the same personKey (accidental merge).
  */
 
 /** Canonical identity key for a name. */
@@ -14,10 +13,10 @@ export const personKey = name => (name ?? '').trim().toLowerCase();
  * Check whether adding/renaming a card would violate cardinality rules.
  *
  * @param {string}      name           — proposed name (will be trimmed)
- * @param {string}      staffType      — 'tech' | 'admin'
+ * @param {string}      staffType      — 'tech' | 'admin' | 'triage'
  * @param {Array}       existingPeople — full people roster
  * @param {string|null} selfId         — id of the card being renamed (excluded from check)
- * @returns {'third-card' | 'same-role' | null}
+ * @returns {'same-role' | null}
  */
 export function checkExactDuplicate(name, staffType, existingPeople, selfId = null) {
   const key = personKey(name);
@@ -28,15 +27,10 @@ export function checkExactDuplicate(name, staffType, existingPeople, selfId = nu
   );
   if (others.length === 0) return null;
 
-  const role      = (staffType ?? 'tech') !== 'admin' ? 'tech' : 'admin';
-  const hasTech   = others.some(p => (p.staffType ?? 'tech') !== 'admin');
-  const hasAdmin  = others.some(p => p.staffType === 'admin');
-
-  // Both slots occupied — adding any new card creates a third
-  if (hasTech && hasAdmin) return 'third-card';
-  // Same role already present
-  if (role === 'tech'  && hasTech)  return 'same-role';
-  if (role === 'admin' && hasAdmin) return 'same-role';
+  const normalizedType = staffType ?? 'tech';
+  // Block if a card of the exact same staffType already exists for this name
+  const hasSameType = others.some(p => (p.staffType ?? 'tech') === normalizedType);
+  if (hasSameType) return 'same-role';
   return null;
 }
 
@@ -119,8 +113,9 @@ export function rosterHealthCheck(people) {
 
   // ── Per-key cardinality check ──
   for (const [, cards] of byKey) {
-    const techCards  = cards.filter(p => (p.staffType ?? 'tech') !== 'admin');
-    const adminCards = cards.filter(p => p.staffType === 'admin');
+    const techCards   = cards.filter(p => (p.staffType ?? 'tech') === 'tech');
+    const adminCards  = cards.filter(p => p.staffType === 'admin');
+    const triageCards = cards.filter(p => p.staffType === 'triage');
     if (techCards.length > 1) {
       issues.push({
         type: 'excess-cards',
@@ -135,6 +130,14 @@ export function rosterHealthCheck(people) {
         message: `"${cards[0].name}" has ${adminCards.length} admin cards — only one is allowed`,
         keys: [personKey(cards[0].name)],
         people: adminCards,
+      });
+    }
+    if (triageCards.length > 1) {
+      issues.push({
+        type: 'excess-cards',
+        message: `"${cards[0].name}" has ${triageCards.length} triage cards — only one is allowed`,
+        keys: [personKey(cards[0].name)],
+        people: triageCards,
       });
     }
   }
