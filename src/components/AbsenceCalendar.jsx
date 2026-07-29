@@ -13,7 +13,7 @@ export const ABSENCE_TYPES = [
   { key: 'Callout',      label: 'Last-Minute Callout', short: 'Callout',    color: '#ef4444' },
   { key: 'Approved',     label: 'Approved Time Off',   short: 'Approved',   color: '#22c55e' },
   { key: 'Sick',         label: 'Sick',                short: 'Sick',       color: '#3b82f6' },
-  { key: 'Request',      label: 'Request',             short: 'Request',    color: '#f97316' },
+  { key: 'Request',      label: 'Request',             short: 'Request',    color: '#ec4899' },
   // Partial Day is merged into Approved Time Off — hidden from form/legend; old DB rows
   // are remapped to 'Approved' at display time via LEGACY_REMAP below.
   { key: 'Partial',      label: 'Approved Time Off',   short: 'Approved',   color: '#22c55e', hidden: true },
@@ -432,7 +432,7 @@ function PersonTypeahead({ value, onChange, roster, placeholder }) {
 
 // ─── Absence modal ────────────────────────────────────────────────────────────
 
-function AbsenceModal({ mode, initStart, initEnd, initType, absence, people, absences, doctors, managerInitials, onSave, onDelete, onClose }) {
+function AbsenceModal({ mode, initStart, initEnd, initType, hideTypePicker, restrictedTypes, absence, people, absences, doctors, managerInitials, onSave, onDelete, onClose }) {
   const isEdit = mode === 'edit';
   const [personKey, setPersonKey] = useState(absence?.person_name ?? '');
   // If editing an absence with a retired/legacy type, remap to its canonical replacement.
@@ -544,11 +544,15 @@ function AbsenceModal({ mode, initStart, initEnd, initType, absence, people, abs
             )}
           </div>
 
-          {/* Category */}
+          {/* Category — hidden for dedicated-type buttons (type is pre-set); filtered for Add Absence */}
+          {!hideTypePicker && (
           <div>
             <label className="setup-label">Category</label>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {SELECTABLE_TYPES.map(t => (
+              {(restrictedTypes
+                ? SELECTABLE_TYPES.filter(t => restrictedTypes.includes(t.key))
+                : SELECTABLE_TYPES
+              ).map(t => (
                 <button
                   key={t.key}
                   type="button"
@@ -567,6 +571,7 @@ function AbsenceModal({ mode, initStart, initEnd, initType, absence, people, abs
               ))}
             </div>
           </div>
+          )}
 
           {/* Dates */}
           <div style={{ display: 'flex', gap: 12 }}>
@@ -2580,17 +2585,17 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
 
   const handleAddDoctorOff = useCallback((ds) => {
     setDayPanel(null);
-    setModal({ mode: 'add', initStart: ds, initEnd: ds, initType: 'DoctorOff' });
+    setModal({ mode: 'add', initStart: ds, initEnd: ds, initType: 'DoctorOff', hideTypePicker: true });
   }, []);
 
   const handleAddDoctorOnCall = useCallback((ds) => {
     setDayPanel(null);
-    setModal({ mode: 'add', initStart: ds, initEnd: ds, initType: 'DoctorOnCall' });
+    setModal({ mode: 'add', initStart: ds, initEnd: ds, initType: 'DoctorOnCall', hideTypePicker: true });
   }, []);
 
   const handleAddRequest = useCallback((ds) => {
     setDayPanel(null);
-    setModal({ mode: 'add', initStart: ds, initEnd: ds, initType: 'Request' });
+    setModal({ mode: 'add', initStart: ds, initEnd: ds, initType: 'Request', hideTypePicker: true });
   }, []);
 
   const handleAddResearch = useCallback((dateStr) => {
@@ -2866,7 +2871,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
           }}
           onAddAbsence={(ds) => {
             setDayPanel(null);
-            setModal({ mode: 'add', initStart: ds, initEnd: ds });
+            setModal({ mode: 'add', initStart: ds, initEnd: ds, restrictedTypes: ['Callout', 'Sick', 'Approved', 'Request'], initType: 'Callout' });
           }}
           onAddRequest={isAdmin ? handleAddRequest : undefined}
           onAddDoctorOff={isAdmin ? handleAddDoctorOff : undefined}
@@ -2892,6 +2897,8 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
           initStart={modal.initStart}
           initEnd={modal.initEnd}
           initType={modal.initType ?? undefined}
+          hideTypePicker={modal.hideTypePicker ?? false}
+          restrictedTypes={modal.restrictedTypes ?? undefined}
           absence={modal.absence}
           people={people}
           absences={absences}
