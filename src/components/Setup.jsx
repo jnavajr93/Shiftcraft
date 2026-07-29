@@ -247,6 +247,18 @@ function AddAccommodationForm({ locations, providers, onAdd, onCancel }) {
 function PersonCard({ person, providers, locations }) {
   const { updatePerson, deletePerson, data } = useApp();
   const [showAccForm, setShowAccForm] = useState(false);
+  const [showColorPicker, setShowColorPicker] = useState(false);
+  const colorPickerRef = useRef(null);
+  useEffect(() => {
+    if (!showColorPicker) return;
+    function onDown(e) {
+      if (colorPickerRef.current && !colorPickerRef.current.contains(e.target)) {
+        setShowColorPicker(false);
+      }
+    }
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [showColorPicker]);
   const up = (field, value) => updatePerson(person.id, { [field]: value });
 
   // ── Name edit state ──
@@ -336,13 +348,46 @@ function PersonCard({ person, providers, locations }) {
           <GripVertical size={16} />
         </button>
         <div style={{ position: 'relative', flexShrink: 0 }}>
-          <input
-            type="color"
-            value={person.color}
-            onChange={e => up('color', e.target.value)}
-            style={{ position: 'absolute', inset: 0, opacity: 0, width: '100%', height: '100%', cursor: 'pointer' }}
+          <div
+            className="color-swatch"
+            style={{ background: person.color, cursor: 'pointer' }}
+            onClick={() => setShowColorPicker(s => !s)}
+            title="Change color"
           />
-          <div className="color-swatch" style={{ background: person.color }} />
+          {showColorPicker && (() => {
+            const takenColors = new Set(data.people.filter(p => p.id !== person.id).map(p => p.color));
+            return (
+              <div
+                ref={colorPickerRef}
+                style={{
+                  position: 'absolute', top: '100%', left: 0, zIndex: 300, marginTop: 4,
+                  background: 'var(--bg-elevated)', border: '0.5px solid var(--border-strong)',
+                  borderRadius: 8, padding: 8, display: 'flex', flexWrap: 'wrap', gap: 6, width: 164,
+                  boxShadow: '0 4px 16px rgba(0,0,0,0.22)',
+                }}
+                onClick={e => e.stopPropagation()}
+              >
+                {PRESET_COLORS.map(c => {
+                  const isTaken = takenColors.has(c) && c !== person.color;
+                  return (
+                    <button
+                      key={c}
+                      onClick={() => { up('color', c); setShowColorPicker(false); }}
+                      title={isTaken ? `${c} (already in use)` : c}
+                      style={{
+                        width: 24, height: 24, borderRadius: '50%', background: c,
+                        border: person.color === c ? '2.5px solid var(--text-primary)' : '2px solid transparent',
+                        outline: person.color === c ? '2px solid var(--bg-elevated)' : 'none',
+                        outlineOffset: -4, cursor: 'pointer', flexShrink: 0,
+                        boxShadow: 'inset 0 0 0 1px rgba(0,0,0,0.12)',
+                        opacity: isTaken ? 0.25 : 1,
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            );
+          })()}
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
           <input
@@ -588,8 +633,8 @@ function PersonCard({ person, providers, locations }) {
 function AddPersonModal({ onClose, existingPeople, providers, locations, defaultStaffType = 'tech' }) {
   const { addPerson, updatePerson, addLog, managerInitials } = useApp();
 
-  const existingNames = existingPeople.map(p => p.name);
-  const defaultColor = PRESET_COLORS.find(c => !existingNames.includes(c)) ?? PRESET_COLORS[0];
+  const takenColorsAdd = new Set(existingPeople.map(p => p.color));
+  const defaultColor = PRESET_COLORS.find(c => !takenColorsAdd.has(c)) ?? PRESET_COLORS[0];
 
   const [form, setForm] = useState({
     name: '',
@@ -765,20 +810,24 @@ function AddPersonModal({ onClose, existingPeople, providers, locations, default
           <div className="form-group" style={{ marginBottom: 0 }}>
             <label className="form-label">Color</label>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {PRESET_COLORS.map(c => (
-                <button
-                  key={c}
-                  onClick={() => set('color', c)}
-                  style={{
-                    width: 26, height: 26, borderRadius: '50%', background: c,
-                    border: form.color === c ? '2.5px solid var(--text-primary)' : '2px solid transparent',
-                    outline: form.color === c ? '2px solid var(--bg-elevated)' : 'none',
-                    outlineOffset: -4, cursor: 'pointer', flexShrink: 0,
-                    boxShadow: 'inset 0 0 0 1px rgba(0,0,0,0.12)',
-                  }}
-                  title={c}
-                />
-              ))}
+              {PRESET_COLORS.map(c => {
+                const isTaken = takenColorsAdd.has(c) && c !== form.color;
+                return (
+                  <button
+                    key={c}
+                    onClick={() => set('color', c)}
+                    title={isTaken ? `${c} (already in use)` : c}
+                    style={{
+                      width: 26, height: 26, borderRadius: '50%', background: c,
+                      border: form.color === c ? '2.5px solid var(--text-primary)' : '2px solid transparent',
+                      outline: form.color === c ? '2px solid var(--bg-elevated)' : 'none',
+                      outlineOffset: -4, cursor: 'pointer', flexShrink: 0,
+                      boxShadow: 'inset 0 0 0 1px rgba(0,0,0,0.12)',
+                      opacity: isTaken ? 0.25 : 1,
+                    }}
+                  />
+                );
+              })}
             </div>
           </div>
 
