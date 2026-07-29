@@ -1,7 +1,7 @@
 import { useDraggable } from '@dnd-kit/core';
 import { useApp } from '../context/AppContext.jsx';
 import { DAYS, getAssignmentsForPerson } from '../data/seed.js';
-import { getAbsencesOnDay, unavailableLabel } from '../utils/absenceUtils.js';
+import { getAbsencesOnDay, getRequestsOnDay, unavailableLabel } from '../utils/absenceUtils.js';
 
 function DraggablePersonChip({ person, onPersonClick }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: person.id });
@@ -54,6 +54,12 @@ export default function UnassignedStaff({ onPersonClick }) {
       const dayAbsences = getAbsencesOnDay(pKey, day, weekMonday, absences);
       if (dayAbsences.length > 0) {
         unavailable.push({ ...entry, absenceLabel: unavailableLabel(dayAbsences[0]) });
+        continue;
+      }
+      // Requests are advisory (don't block assignment) but surface in Unavailable
+      const dayRequests = getRequestsOnDay(pKey, day, weekMonday, absences);
+      if (dayRequests.length > 0) {
+        unavailable.push({ ...entry, absenceLabel: unavailableLabel(dayRequests[0]), isRequest: true });
         continue;
       }
 
@@ -166,14 +172,18 @@ export default function UnassignedStaff({ onPersonClick }) {
                 if (merged.length === 0) return <div key={day} />;
                 return (
                   <div key={day} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    {merged.map(({ displayRecord, absenceLabel: label }) => (
+                    {merged.map(({ displayRecord, absenceLabel: label, isRequest }) => (
                       <div
                         key={displayRecord.id}
                         className="person-chip"
-                        style={{ cursor: 'default', opacity: 0.45, pointerEvents: 'none', userSelect: 'none' }}
+                        style={{
+                          cursor: 'default', pointerEvents: 'none', userSelect: 'none',
+                          opacity: isRequest ? 0.7 : 0.45,
+                          border: isRequest ? '0.5px solid rgba(217,119,6,0.4)' : undefined,
+                        }}
                         title={label}
                       >
-                        <div className="dot" style={{ background: displayRecord.color }} />
+                        <div className="dot" style={{ background: isRequest ? '#d97706' : displayRecord.color }} />
                         <span style={{ minWidth: 0 }}>{displayRecord.name}</span>
                         <span style={{ fontSize: 10, color: 'var(--text-muted)', marginLeft: 4, flexShrink: 0 }}>{label}</span>
                       </div>

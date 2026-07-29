@@ -5,7 +5,8 @@
  */
 
 const DAYS_LIST = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
-const NON_BLOCKING = new Set(['DoctorOff', 'Research']);
+// These types appear in the calendar/upcoming but do NOT block scheduling or slot assignment.
+const NON_BLOCKING = new Set(['DoctorOff', 'Research', 'Request']);
 
 /** Convert a day name + weekMonday Date to a 'YYYY-MM-DD' string. */
 export function dayToDateStr(dayName, weekMonday) {
@@ -51,6 +52,21 @@ export function absenceOverlapsSlot(absence, slotStart, slotEnd) {
 }
 
 /**
+ * Returns Request-type entries for a person on a given day (advisory only — do not use to
+ * block slot assignment; use for Unavailable section display).
+ */
+export function getRequestsOnDay(personKey, dayName, weekMonday, absences) {
+  const dateStr = dayToDateStr(dayName, weekMonday);
+  if (!dateStr) return [];
+  return absences.filter(a => {
+    if (a.type !== 'Request') return false;
+    const key = (a.person_name ?? '').trim().toLowerCase();
+    if (key !== personKey) return false;
+    return a.start_date <= dateStr && a.end_date >= dateStr;
+  });
+}
+
+/**
  * Returns the first blocking absence for personKey on dayName+slot, or null.
  * slotStart/slotEnd = null means treat as full-day (block on any absence).
  */
@@ -92,8 +108,12 @@ export function formatAbsenceIneligibleReason(absence) {
  * Full-day:                  "Approved Time Off"
  * Partial-day with end:      "Sick · Off until 12 PM"
  * Partial-day with start only: "Sick · Off from 8 AM"
+ * Request with note:         "Request · [note]"
  */
 export function unavailableLabel(absence) {
+  if (absence.type === 'Request') {
+    return absence.note ? `Request · ${absence.note}` : 'Request';
+  }
   if (absence.partial_start == null && absence.partial_end == null) {
     return absence.type;
   }

@@ -1,6 +1,6 @@
 import { useState, useCallback, useRef, useMemo, useEffect } from 'react';
 import { useDroppable } from '@dnd-kit/core';
-import { Pencil, AlertTriangle, Users, Power } from 'lucide-react';
+import { Pencil, AlertTriangle, Users, Power, Check } from 'lucide-react';
 import { useApp } from '../context/AppContext.jsx';
 import { getSlotLabel, getSlotTimeLabel, getSlotPersonId, getSlotTimeObj, formatVariableSlotTime, formatOpenerTimeDisplay, formatOpeningFDTimeDisplay, formatClosingFDOverlayDisplay, formatScribeTimeDisplay, formatClosingOverlayDisplay, minutesToTime, SLOT_TYPES, OBS_SLOT_TYPES, SLOT_DISPLAY_LABELS, calcSlotHours, calcPersonWeeklyHours, slotEffectiveRange, STANDING_CLINIC_TASKS, generateId } from '../data/seed.js';
 import { TimeRangePicker } from './TimeRangePicker.jsx';
@@ -562,33 +562,47 @@ function StandingTaskRow({ clinic, taskDef }) {
     <div
       ref={rowRef}
       className="slot-row"
-      style={{ cursor: isChecked ? 'pointer' : 'default', position: 'relative' }}
+      style={{ cursor: isChecked ? 'pointer' : 'default', position: 'relative', gap: 8 }}
       onClick={isChecked ? (e) => { e.stopPropagation(); setShowPicker(s => !s); } : undefined}
     >
-      <div className="slot-label-col">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <input
-            type="checkbox"
-            checked={isChecked}
-            onChange={handleCheck}
-            onClick={e => e.stopPropagation()}
-            style={{ flexShrink: 0, cursor: 'pointer', accentColor: 'var(--accent)', width: 13, height: 13 }}
-          />
-          <div className="slot-label">{taskDef.label}</div>
+      {/* Custom dark-themed checkbox + label */}
+      <div
+        style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+        onClick={e => e.stopPropagation()}
+      >
+        <div
+          onClick={handleCheck}
+          style={{
+            width: 13, height: 13, flexShrink: 0, cursor: 'pointer',
+            border: `1.5px solid ${isChecked ? 'var(--text-primary)' : 'var(--border-strong)'}`,
+            borderRadius: 2,
+            background: isChecked ? 'var(--text-primary)' : 'transparent',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+          }}
+        >
+          {isChecked && <Check size={9} style={{ color: 'var(--bg-card)', strokeWidth: 3 }} />}
         </div>
+        <div className="slot-label">{taskDef.label}</div>
       </div>
-      <div className="slot-content">
-        {isChecked && (
-          assignedPerson ? (
-            <div className="person-chip">
-              <div className="dot" style={{ background: assignedPerson.color }} />
-              {assignedPerson.name}
-            </div>
-          ) : (
-            <div className="slot-empty" style={{ fontStyle: 'italic' }}>Assign staff…</div>
-          )
-        )}
-      </div>
+
+      {/* Spacer */}
+      <div style={{ flex: 1 }} />
+
+      {/* Assignee or placeholder */}
+      {isChecked && (
+        assignedPerson ? (
+          <div className="person-chip">
+            <div className="dot" style={{ background: assignedPerson.color }} />
+            {assignedPerson.name}
+          </div>
+        ) : (
+          <span style={{ fontSize: 12, color: 'var(--text-muted)', fontStyle: 'italic' }}>
+            Assign staff…
+          </span>
+        )
+      )}
+
+      {/* Staff picker dropdown */}
       {isChecked && showPicker && (
         <div
           ref={pickerRef}

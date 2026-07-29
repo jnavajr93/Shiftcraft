@@ -13,8 +13,7 @@ export const ABSENCE_TYPES = [
   { key: 'Callout',   label: 'Last-Minute Callout', short: 'Callout',  color: '#ef4444' },
   { key: 'Approved',  label: 'Approved Time Off',   short: 'Approved', color: '#22c55e' },
   { key: 'Sick',      label: 'Sick',                short: 'Sick',     color: '#3b82f6' },
-  // Request/pending is retired — hidden from form/legend but kept for rendering old DB rows
-  { key: 'Request',   label: 'Request / Pending',   short: 'Request',  color: '#6b7280', hidden: true },
+  { key: 'Request',   label: 'Request',   short: 'Request',  color: '#d97706' },
   // Partial Day is merged into Approved Time Off — hidden from form/legend; old DB rows
   // are remapped to 'Approved' at display time via LEGACY_REMAP below.
   { key: 'Partial',   label: 'Approved Time Off',   short: 'Approved', color: '#22c55e', hidden: true },
@@ -602,7 +601,8 @@ function AbsenceModal({ mode, initStart, initEnd, initType, absence, people, abs
           {/* Note */}
           <div>
             <label className="setup-label">Note <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(optional)</span></label>
-            <input className="setup-input" value={note} onChange={e => setNote(e.target.value)} placeholder="E.g. FMLA, Pre-Approved…" />
+            <input className="setup-input" value={note} onChange={e => setNote(e.target.value)}
+              placeholder={type === 'Request' ? 'E.g. Late start 12pm, Prefers Scottsdale…' : 'E.g. FMLA, Pre-Approved…'} />
           </div>
 
           {/* Duplicate warning */}
