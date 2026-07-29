@@ -19,7 +19,6 @@ export const ABSENCE_TYPES = [
   { key: 'Partial',      label: 'Approved Time Off',   short: 'Approved',   color: '#22c55e', hidden: true },
   { key: 'DoctorOff',    label: 'Doctor Off',          short: 'Dr. Off',    color: '#22b8cf' },
   { key: 'DoctorOnCall', label: 'Dr. On Call',         short: 'Dr. On Call', color: '#6366f1' },
-  { key: 'TechOnCall',   label: 'Doctor On Call',      short: 'Dr. OC',     color: '#ec4899' },
 ];
 
 // Types available for selection in the add/edit form and shown in the legend
@@ -136,7 +135,7 @@ function buildGrid(year, month) {
 // ─── Legend (filter chips) ────────────────────────────────────────────────────
 
 // Types visible in the legend for staff view (no personal absences)
-const STAFF_LEGEND_KEYS = new Set(['DoctorOff', 'DoctorOnCall', 'TechOnCall', 'Closed', 'Research', 'OnCall']);
+const STAFF_LEGEND_KEYS = new Set(['DoctorOff', 'DoctorOnCall', 'Closed', 'Research', 'OnCall']);
 
 function Legend({ activeCategories, onToggle, researchTableReady, oncallConfigured, isAdmin }) {
   const visibleTypes = isAdmin ? SELECTABLE_TYPES : SELECTABLE_TYPES.filter(t => STAFF_LEGEND_KEYS.has(t.key));
@@ -1181,7 +1180,7 @@ function UpcomingPanel({ absences, closures, personByKey, todayStr, onAbsenceCli
 
 // ─── Day panel (anchored near clicked cell) ───────────────────────────────────
 
-function DayPanel({ dateStr, rect, absences, personByKey, holidayDetail, dayClosures, isAdmin, managerInitials, onClose, onJumpAndClose, onAddAbsence, onAddRequest, onAddDoctorOff, onAddDoctorOnCall, onAddTechOnCall, onAbsenceClick, onToggleHolidayOpen, onMoveHoliday, onResetMove, onSetHolidayScope, onAddClosure, onDeleteClosure, onAddResearch, researchTableReady }) {
+function DayPanel({ dateStr, rect, absences, personByKey, holidayDetail, dayClosures, isAdmin, managerInitials, onClose, onJumpAndClose, onAddAbsence, onAddRequest, onAddDoctorOff, onAddDoctorOnCall, onAbsenceClick, onToggleHolidayOpen, onMoveHoliday, onResetMove, onSetHolidayScope, onAddClosure, onDeleteClosure, onAddResearch, researchTableReady }) {
   const dayAbsences = absences.filter(a => a.start_date <= dateStr && a.end_date >= dateStr);
   const d = parseUTC(dateStr);
   const dateLabel = `${DOW[d.getUTCDay()]}, ${MONTHS[d.getUTCMonth()].slice(0, 3)} ${d.getUTCDate()}`;
@@ -1506,15 +1505,7 @@ function DayPanel({ dateStr, rect, absences, personByKey, holidayDetail, dayClos
             <Plus size={11} /> Dr. On Call
           </button>
         )}
-        {isAdmin && onAddTechOnCall && (
-          <button
-            className="btn btn-pill"
-            style={{ fontSize: 11, minHeight: 26, gap: 4, color: colorOf('TechOnCall'), borderColor: colorOf('TechOnCall'), width: '100%' }}
-            onClick={() => onAddTechOnCall(dateStr)}
-          >
-            <Plus size={11} /> Doctor On Call
-          </button>
-        )}
+
         {isAdmin && researchTableReady !== false && (
           <button
             className="btn btn-pill"
@@ -2156,7 +2147,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
   const [onCallPopover, setOnCallPopover] = useState(null); // { weekStr, rect }
 
   // Category filter chips — staff view only shows non-personal types
-  const STAFF_VISIBLE_TYPES = new Set(['DoctorOff', 'DoctorOnCall', 'TechOnCall', 'Closed', 'Research', 'OnCall']);
+  const STAFF_VISIBLE_TYPES = new Set(['DoctorOff', 'DoctorOnCall', 'Closed', 'Research', 'OnCall']);
   const [activeCategories, setActiveCategories] = useState(
     () => isAdmin
       ? new Set([...SELECTABLE_TYPES.map(t => t.key), 'Closed', 'Research', 'OnCall'])
@@ -2597,11 +2588,6 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
     setModal({ mode: 'add', initStart: ds, initEnd: ds, initType: 'DoctorOnCall' });
   }, []);
 
-  const handleAddTechOnCall = useCallback((ds) => {
-    setDayPanel(null);
-    setModal({ mode: 'add', initStart: ds, initEnd: ds, initType: 'TechOnCall' });
-  }, []);
-
   const handleAddRequest = useCallback((ds) => {
     setDayPanel(null);
     setModal({ mode: 'add', initStart: ds, initEnd: ds, initType: 'Request' });
@@ -2885,7 +2871,6 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
           onAddRequest={isAdmin ? handleAddRequest : undefined}
           onAddDoctorOff={isAdmin ? handleAddDoctorOff : undefined}
           onAddDoctorOnCall={isAdmin ? handleAddDoctorOnCall : undefined}
-          onAddTechOnCall={isAdmin ? handleAddTechOnCall : undefined}
           onAbsenceClick={isAdmin ? handleAbsenceClick : undefined}
           onToggleHolidayOpen={handleToggleHolidayOpen}
           onMoveHoliday={handleMoveHoliday}
