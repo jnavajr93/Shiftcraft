@@ -119,16 +119,20 @@ const OBS_ROLE_FOR_SLOT = {
  * placed into a regular (non-OBS) clinic instead. That means the solver filled
  * a regular slot before OBS had a chance — which must never happen.
  *
+ * closedClinicIds — optional Set of clinic IDs that are effectively closed even
+ * though their `open` flag is true (e.g. provider absent, holiday closure).
+ * OBS clinics in this set are skipped so they never generate a false violation.
+ *
  * Returns an array of human-readable violation strings. An empty array is clean.
  */
-export function findObsViolations(assignments, clinics, people) {
+export function findObsViolations(assignments, clinics, people, closedClinicIds = new Set()) {
   const violations = [];
   const clinicById = new Map(clinics.map(c => [c.id, c]));
 
-  // Collect OBS clinics per day
+  // Collect OBS clinics per day — skip any that are effectively closed
   const obsByDay = {}; // day → clinic
   for (const c of clinics) {
-    if (c.open && c.location?.toLowerCase() === 'obs') {
+    if (c.open && !closedClinicIds.has(c.id) && c.location?.toLowerCase() === 'obs') {
       obsByDay[c.day] = obsByDay[c.day] ?? c; // first OBS per day
     }
   }
@@ -151,6 +155,10 @@ export function findObsViolations(assignments, clinics, people) {
   for (const [day, obsClinic] of Object.entries(obsByDay)) {
     const filledObsSlots = new Set((byDay[day]?.obs ?? []).map(a => a.slot));
     const regularAssignedIds = new Set((byDay[day]?.regular ?? []).map(a => a.personId));
+    // Index of person IDs that ARE in OBS today — used to avoid false-positive displacement
+    // flags when a linked admin record (same name, different record) fills a regular FD slot
+    // while the tech record is already doing OBS duty.
+    const obsAssignedIds = new Set((byDay[day]?.obs ?? []).map(a => a.personId));
 
     // Check every OBS slot that should be filled
     for (const slotKey of Object.keys(obsClinic.slots ?? {})) {
@@ -165,11 +173,16 @@ export function findObsViolations(assignments, clinics, people) {
         if (!(p.roles ?? []).includes(requiredRole)) return false;
         const cleared = p.clearedLocations ?? [];
         if (cleared.length > 0 && !cleared.some(l => l.toLowerCase() === 'obs')) return false;
-        // Was this person (or a same-name record) assigned to a regular clinic today?
         const nameKey = p.name.trim().toLowerCase();
-        return people
+        const sameNameIds = people
           .filter(q => q.name.trim().toLowerCase() === nameKey)
-          .some(q => regularAssignedIds.has(q.id));
+          .map(q => q.id);
+        // If ANY same-name record is already in OBS today, this person is NOT displaced —
+        // the physical person is doing OBS duty. A linked admin record at a regular FD slot
+        // must not trigger a false violation.
+        if (sameNameIds.some(id => obsAssignedIds.has(id))) return false;
+        // Was any same-name record assigned to a regular clinic today?
+        return sameNameIds.some(id => regularAssignedIds.has(id));
       });
 
       if (displaced.length > 0) {
@@ -414,13 +427,13 @@ export function findStaffingGaps(clinics) {
       }
     } else {
       // Front desk (required for all regular clinics including Dr. B)
-      const isDrRMonFri = c.provider === 'Dr. R' && (c.day === 'Mon' || c.day === 'Fri');
-      if (isDrRMonFri) {
-        if (!getSlotPersonId(c.slots?.openingFrontDesk)) {
-          violations.push({ label: `${c.location} ${c.day} (${c.provider}): no opening front desk`, clinicId: c.id });
-        }
-        if (!getSlotPersonId(c.slots?.closingFrontDesk)) {
-          violations.push({ label: `${c.location} ${c.day} (${c.provider}): no closing front desk`, clinicId: c.id });
+      const useSplitFD = (c.provider === 'Dr. R' && (c.day === 'Mon' || c.day === 'Fri'))
+        || c.provider === 'Dr. A';
+      if (useSplitFD) {
+        // Either opening OR closing FD is sufficient — posting only blocked if both are empty
+        const hasAnyFD = getSlotPersonId(c.slots?.openingFrontDesk) || getSlotPersonId(c.slots?.closingFrontDesk);
+        if (!hasAnyFD) {
+          violations.push({ label: `${c.location} ${c.day} (${c.provider}): no front desk assigned`, clinicId: c.id });
         }
       } else {
         if (!getSlotPersonId(c.slots?.frontDesk)) {
