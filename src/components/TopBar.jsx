@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import {
   Calendar, Sun, Moon, ChevronLeft, ChevronRight,
   History, Sparkles, Wand2, Loader2, X, CircleHelp, RotateCcw,
-  SendHorizonal, AlertCircle, Save, PhoneCall, Settings,
+  SendHorizonal, AlertCircle, Save, PhoneCall, Settings, RefreshCw,
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -38,6 +38,7 @@ import { getOnCallPerson, getOnCallForWeek, addWeeks } from '../utils/oncall.js'
 import { generateSchedule } from '../engine/adapter.js';
 import { validateAndRepairAssignments, findObsViolations, findInvalidSlotAssignments, getPostViolations } from '../engine/validator.js';
 import { fetchAbsencesForWeek } from '../services/dataService.js';
+import { detectCrossboardConflicts } from './ConflictBanner.jsx';
 
 // ─── Post helpers ────────────────────────────
 function formatPostedTime(isoString) {
@@ -374,7 +375,7 @@ function ClearWeekModal({ weekLabel, onConfirm, onCancel }) {
 }
 
 // ─── Manager unlock modal (PIN + initials) ───────
-const ADMIN_PIN = '0000';
+const ADMIN_PIN = '1616';
 
 function ManagerModal({ onSuccess, onCancel }) {
   const [digits, setDigits] = useState(['', '', '', '']);
@@ -651,7 +652,11 @@ function HoverPreview({ anchorRef, absences, currentWeek, people, calendarOverri
     dotMap.get(ds).push(color);
   };
 
+  const byName = new Map((people ?? []).map(p => [p.name.trim().toLowerCase(), p]));
+
+  // Dots: DoctorOff absences, research, and holidays only
   for (const a of (absences ?? [])) {
+    if (a.type !== 'DoctorOff') continue;
     if (a.end_date < gStart || a.start_date > gEnd) continue;
     const color = hpColor(a.type);
     const s = hpUTC(a.start_date > gStart ? a.start_date : gStart);
@@ -659,11 +664,10 @@ function HoverPreview({ anchorRef, absences, currentWeek, people, calendarOverri
     for (const d = new Date(s); hpDs(d) <= hpDs(e); d.setUTCDate(d.getUTCDate() + 1))
       pushDot(hpDs(d), color);
   }
-  for (const [ds] of closureMap) pushDot(ds, HP_CLOSED);
+  for (const [ds, e] of closureMap) { if (e.kind === 'holiday') pushDot(ds, HP_CLOSED); }
   for (const ra of (researchAssignments ?? [])) pushDot(ra.date, HP_RESEARCH);
 
   // Events list for viewed month
-  const byName = new Map((people ?? []).map(p => [p.name.trim().toLowerCase(), p]));
   const evts = [];
 
   // When the user is viewing the current calendar month, suppress events that
@@ -673,52 +677,44 @@ function HoverPreview({ anchorRef, absences, currentWeek, people, calendarOverri
   const isCurrentMonth = hY === Number(todayY) && hM === Number(todayMStr) - 1;
   const evtMinDate = isCurrentMonth ? todayStr : null;
 
+  // DoctorOff absences only
   for (const a of (absences ?? [])) {
+    if (a.type !== 'DoctorOff') continue;
     if (a.end_date < mStart || a.start_date > mEnd) continue;
-    // Keep in-progress multi-day absences: exclude only when end_date is past
     if (evtMinDate && a.end_date < evtMinDate) continue;
     const p = byName.get((a.person_name ?? '').trim().toLowerCase());
     evts.push({ key: `a-${a.id}`, date: a.start_date < mStart ? mStart : a.start_date,
+      startDate: a.start_date, endDate: a.end_date,
       color: hpColor(a.type), name: p?.name ?? a.person_name ?? '—', detail: hpShort(a.type) });
   }
+  // Holidays only (no office closures)
   for (const [ds, e] of closureMap) {
+    if (e.kind !== 'holiday') continue;
     if (ds < mStart || ds > mEnd) continue;
     if (evtMinDate && ds < evtMinDate) continue;
-    evts.push({ key: `c-${ds}`, date: ds, color: HP_CLOSED,
-      name: e.name, detail: e.kind === 'office_closed' ? 'Closed' : 'Holiday' });
+    evts.push({ key: `c-${ds}`, date: ds, startDate: ds, endDate: ds,
+      color: HP_CLOSED, name: e.name, detail: 'Holiday' });
   }
+  // Research
   for (const ra of (researchAssignments ?? [])) {
     if (ra.date < mStart || ra.date > mEnd) continue;
     if (evtMinDate && ra.date < evtMinDate) continue;
     const p = byName.get((ra.person_name ?? '').trim().toLowerCase());
-    evts.push({ key: `r-${ra.id}`, date: ra.date, color: HP_RESEARCH,
-      name: p?.name ?? ra.person_name ?? '—', detail: 'Research' });
-  }
-  if (oncall?.rotation?.length > 0 && oncall?.anchorWeek) {
-    const d1 = new Date(Date.UTC(hY, hM, 1));
-    const dow1 = d1.getUTCDay() === 0 ? 7 : d1.getUTCDay();
-    let wMon = new Date(Date.UTC(hY, hM, 1 - (dow1 - 1)));
-    while (hpDs(wMon) <= mEnd) {
-      const monStr = hpDs(wMon);
-      if (monStr >= mStart) {
-        // On-call: keep if the week hasn't fully ended (Sunday of that week >= today)
-        const sunStr = hpDs(new Date(wMon.getTime() + 6 * 86400000));
-        if (!evtMinDate || sunStr >= evtMinDate) {
-          const wk = hpIsoWeek(wMon);
-          const r = getOnCallForWeek(wk, oncall, oncallOverrides ?? []);
-          if (r) {
-            const pColor = byName.get(r.person.trim().toLowerCase())?.color ?? HP_ONCALL;
-            evts.push({ key: `oc-${wk}`, date: monStr, color: pColor,
-              name: r.person, detail: `Tech On Call${r.isOverride ? ' ↩' : ''}` });
-          }
-        }
-      }
-      wMon = new Date(Date.UTC(wMon.getUTCFullYear(), wMon.getUTCMonth(), wMon.getUTCDate() + 7));
-    }
+    evts.push({ key: `r-${ra.id}`, date: ra.date, startDate: ra.date, endDate: ra.date,
+      color: HP_RESEARCH, name: p?.name ?? ra.person_name ?? '—', detail: 'Research' });
   }
   evts.sort((a, b) => a.date.localeCompare(b.date));
 
   const fmtD = (ds) => { const d = hpUTC(ds); return `${HP_MONTHS[d.getUTCMonth()].slice(0,3)} ${d.getUTCDate()}`; };
+  const fmtRange = (startDs, endDs) => {
+    if (!endDs || endDs === startDs) return fmtD(startDs);
+    const s = hpUTC(startDs);
+    const e = hpUTC(endDs);
+    if (s.getUTCFullYear() === e.getUTCFullYear() && s.getUTCMonth() === e.getUTCMonth()) {
+      return `${HP_MONTHS[s.getUTCMonth()].slice(0,3)} ${s.getUTCDate()}–${e.getUTCDate()}`;
+    }
+    return `${fmtD(startDs)}–${fmtD(endDs)}`;
+  };
 
   return (
     <div className="hover-preview" style={{ top, left, width: W, padding: 0 }}
@@ -777,7 +773,7 @@ function HoverPreview({ anchorRef, absences, currentWeek, people, calendarOverri
             <div className="hp-events-list">
               {evts.map(ev => (
                 <div key={ev.key} className="hp-event-row">
-                  <span className="hp-event-date">{fmtD(ev.date)}</span>
+                  <span className="hp-event-date">{fmtRange(ev.startDate ?? ev.date, ev.endDate)}</span>
                   <span className="hp-event-dot" style={{ background: ev.color }} />
                   <span className="hp-event-name">{ev.name}</span>
                   <span className="hp-event-what">{ev.detail}</span>
@@ -799,7 +795,7 @@ const GEAR_SECTIONS = [
   { id: 'data',      label: 'Data' },
 ];
 
-export default function TopBar({ activeTab, setActiveTab, setupSection, setSetupSection }) {
+export default function TopBar({ activeTab, setActiveTab, setupSection, setSetupSection, showAbsences, setShowAbsences }) {
   const {
     isAdmin, setIsAdmin, managerInitials, setManagerInitials, theme, setTheme,
     weekLabel, currentWeek, navigateWeek, jumpToWeek, weekIsEmpty, copyFromTwoWeeksAgo, clearWeek,
@@ -810,6 +806,8 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
     holidayClosedClinicIds,
     onCallThisWeek,
     oncall, oncallOverrides, researchAssignments,
+    forceSyncToDb,
+    triageData,
   } = useApp();
   const weekLabelRef = useRef(null);
   const undoTimerRef = useRef(null);
@@ -842,7 +840,7 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
   const [showClearModal, setShowClearModal] = useState(false);
   const [showLog, setShowLog] = useState(false);
   const [showChat, setShowChat] = useState(false);
-  const [showAbsences, setShowAbsences] = useState(false);
+  // showAbsences / setShowAbsences come from App.jsx (lifted so OnCallRotationView can open it)
 
   // Close hover preview when manager mode is exited (calendar stays open)
   useEffect(() => {
@@ -865,7 +863,12 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
     if (!data) return;
     const weekMonday = mondayOfWeek(currentWeek);
     const { data: absences } = await fetchAbsencesForWeek(weekMonday);
-    const violations = getPostViolations(data.clinics, data.people, absences ?? [], weekMonday, doctorOffClinicIds);
+    const crossConflicts = detectCrossboardConflicts(triageData, data.clinics, data.people)
+      .map(c => ({ type: 'crossboard', personName: c.personName, day: c.day, label: `${c.personName} is scheduled on both Triage and Clinic Floor on ${c.day} — remove one before posting` }));
+    const violations = [
+      ...getPostViolations(data.clinics, data.people, absences ?? [], weekMonday, doctorOffClinicIds),
+      ...crossConflicts,
+    ];
     if (violations.length > 0) {
       setPostViolations(violations);
       setShowPostModal('violations');
@@ -1037,7 +1040,10 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
       // OBS integrity check: if any OBS slot is empty while a qualified person
       // was placed at a regular clinic, that is a hard violation — the two-phase
       // solver should prevent it, but we verify here and surface it loudly.
-      const obsViolations = findObsViolations(assignments, data.clinics, data.people);
+      // Pass effectively-closed clinic IDs (doctor-off + holiday) so the validator
+      // doesn't fire false violations for OBS clinics with no surgery that day.
+      const effectivelyClosedIds = new Set([...doctorOffClinicIds, ...holidayClosedClinicIds]);
+      const obsViolations = findObsViolations(assignments, data.clinics, data.people, effectivelyClosedIds);
       if (obsViolations.length > 0) {
         const msg = `OBS staffing violation — schedule NOT saved:\n${obsViolations.join('\n')}`;
         console.error('[Shiftcraft] ' + msg);
@@ -1147,7 +1153,7 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
               setShowAbsences(s => !s);
             }}
             onMouseEnter={() => {
-              if (!isAdmin || showAbsences) return;
+              if (showAbsences) return;
               clearTimeout(hoverTimerRef.current);
               hoverTimerRef.current = setTimeout(() => setShowPreview(true), 300);
             }}
@@ -1264,6 +1270,18 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
                       </button>
                     ))}
                     <div className="gear-submenu-divider" />
+                    {isAdmin && (
+                      <button
+                        className="gear-submenu-item"
+                        onClick={() => { forceSyncToDb(); setShowGearMenu(false); }}
+                        title="Force-write all staff and settings to DB, bypassing the stale-session guard. Use this when another browser session corrupted the roster."
+                      >
+                        <span className="gear-submenu-item-icon">
+                          <RefreshCw size={14} strokeWidth={1.75} />
+                        </span>
+                        Force Sync to DB
+                      </button>
+                    )}
                     <button
                       className="gear-submenu-item"
                       onClick={() => setTheme(t => t === 'dark' ? 'light' : 'dark')}
@@ -1278,6 +1296,62 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
                     <button
                       className="gear-submenu-item"
                       data-tour="help-button"
+                      onClick={() => { showWelcomeCard(); setShowGearMenu(false); }}
+                    >
+                      <span className="gear-submenu-item-icon">
+                        <CircleHelp size={14} strokeWidth={1.75} />
+                      </span>
+                      Tips
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ── Cluster 2b: Staff settings — Dark/Light Mode + Tips ── */}
+          {!isAdmin && (
+            <div className="topbar-cluster topbar-cluster--tools">
+              <div
+                style={{ position: 'relative' }}
+                onMouseEnter={() => {
+                  clearTimeout(gearTimerRef.current);
+                  gearTimerRef.current = setTimeout(() => setShowGearMenu(true), 200);
+                }}
+                onMouseLeave={() => {
+                  clearTimeout(gearTimerRef.current);
+                  gearTimerRef.current = setTimeout(() => setShowGearMenu(false), 200);
+                }}
+              >
+                <button
+                  className="btn btn-icon"
+                  aria-label="Settings"
+                  title="Settings"
+                >
+                  <Settings size={20} strokeWidth={1.5} />
+                </button>
+                {showGearMenu && (
+                  <div
+                    className="gear-submenu"
+                    onMouseEnter={() => clearTimeout(gearTimerRef.current)}
+                    onMouseLeave={() => {
+                      clearTimeout(gearTimerRef.current);
+                      gearTimerRef.current = setTimeout(() => setShowGearMenu(false), 200);
+                    }}
+                  >
+                    <button
+                      className="gear-submenu-item"
+                      onClick={() => { setTheme(t => t === 'dark' ? 'light' : 'dark'); setShowGearMenu(false); }}
+                    >
+                      <span className="gear-submenu-item-icon">
+                        {theme === 'dark'
+                          ? <Sun size={14} strokeWidth={1.75} />
+                          : <Moon size={14} strokeWidth={1.75} />}
+                      </span>
+                      {theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
+                    </button>
+                    <button
+                      className="gear-submenu-item"
                       onClick={() => { showWelcomeCard(); setShowGearMenu(false); }}
                     >
                       <span className="gear-submenu-item-icon">
@@ -1404,7 +1478,13 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
             Today
           </button>
         )}
-        <span style={{ fontSize: 14, fontWeight: 500 }}>Week of {weekLabel}</span>
+        <button
+          className="btn topbar-mobile-week-label"
+          onClick={() => setShowAbsences(s => !s)}
+          aria-label="Open calendar"
+        >
+          Week of {weekLabel}
+        </button>
         <button className="btn btn-icon topbar-nav-btn" onClick={() => navigateWeek(1)} aria-label="Next week">
           <ChevronRight size={16} />
         </button>
@@ -1412,6 +1492,30 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
 
       {copyToast && (
         <div className="copy-toast">{copyToast}</div>
+      )}
+
+      {/* Generate error panel — shows the full error text so it can be read without hovering */}
+      {genState === 'error' && genError && (
+        <div style={{
+          position: 'fixed', top: 60, left: '50%', transform: 'translateX(-50%)',
+          zIndex: 350, background: '#fef2f2', border: '1px solid #fca5a5', color: '#991b1b',
+          borderRadius: 10, padding: '12px 16px', display: 'flex', alignItems: 'flex-start',
+          gap: 10, maxWidth: 580, width: 'max-content', boxShadow: '0 4px 16px rgba(0,0,0,0.15)',
+          fontSize: 13, lineHeight: 1.5,
+        }}>
+          <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2, color: '#dc2626' }} />
+          <div style={{ flex: 1, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+            <strong style={{ display: 'block', marginBottom: 4 }}>Generation blocked — schedule not saved:</strong>
+            {genError}
+          </div>
+          <button
+            style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#991b1b', display: 'flex', padding: 2, flexShrink: 0 }}
+            onClick={() => setGenState('idle')}
+            aria-label="Dismiss error"
+          >
+            <X size={14} />
+          </button>
+        </div>
       )}
 
       {/* Conflict toast — shown when a concurrent save was rejected */}
@@ -1477,7 +1581,7 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
           onJumpToWeek={(weekStr) => { setActiveTab('schedule'); jumpToWeek(weekStr); }}
         />
       )}
-      {isAdmin && showPreview && !showAbsences && (
+      {showPreview && !showAbsences && (
         <HoverPreview
           anchorRef={weekLabelRef}
           absences={absences ?? []}
