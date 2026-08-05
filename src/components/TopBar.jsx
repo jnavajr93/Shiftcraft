@@ -815,8 +815,26 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
   const gearTimerRef = useRef(null);
   const [showPreview, setShowPreview] = useState(false);
   const [showGearMenu, setShowGearMenu] = useState(false);
+  const [showStaffGearMenu, setShowStaffGearMenu] = useState(false);
+  const staffGearRef = useRef(null);
   const [showPinModal, setShowPinModal] = useState(false);
   const { showWelcomeCard } = useTour();
+
+  // Close staff gear menu on outside click/tap
+  useEffect(() => {
+    if (!showStaffGearMenu) return;
+    const handler = (e) => {
+      if (staffGearRef.current && !staffGearRef.current.contains(e.target)) {
+        setShowStaffGearMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    document.addEventListener('touchstart', handler);
+    return () => {
+      document.removeEventListener('mousedown', handler);
+      document.removeEventListener('touchstart', handler);
+    };
+  }, [showStaffGearMenu]);
 
   // Relative "X ago" label — re-evaluated every 15 s
   const [, forceUpdate] = useState(0);
@@ -1312,36 +1330,20 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
           {/* ── Cluster 2b: Staff settings — Dark/Light Mode + Tips ── */}
           {!isAdmin && (
             <div className="topbar-cluster topbar-cluster--tools">
-              <div
-                style={{ position: 'relative' }}
-                onMouseEnter={() => {
-                  clearTimeout(gearTimerRef.current);
-                  gearTimerRef.current = setTimeout(() => setShowGearMenu(true), 200);
-                }}
-                onMouseLeave={() => {
-                  clearTimeout(gearTimerRef.current);
-                  gearTimerRef.current = setTimeout(() => setShowGearMenu(false), 200);
-                }}
-              >
+              <div ref={staffGearRef} style={{ position: 'relative' }}>
                 <button
-                  className="btn btn-icon"
+                  className={`btn btn-icon${showStaffGearMenu ? ' active' : ''}`}
                   aria-label="Settings"
                   title="Settings"
+                  onClick={() => setShowStaffGearMenu(s => !s)}
                 >
                   <Settings size={20} strokeWidth={1.5} />
                 </button>
-                {showGearMenu && (
-                  <div
-                    className="gear-submenu"
-                    onMouseEnter={() => clearTimeout(gearTimerRef.current)}
-                    onMouseLeave={() => {
-                      clearTimeout(gearTimerRef.current);
-                      gearTimerRef.current = setTimeout(() => setShowGearMenu(false), 200);
-                    }}
-                  >
+                {showStaffGearMenu && (
+                  <div className="gear-submenu">
                     <button
                       className="gear-submenu-item"
-                      onClick={() => { setTheme(t => t === 'dark' ? 'light' : 'dark'); setShowGearMenu(false); }}
+                      onClick={() => { setTheme(t => t === 'dark' ? 'light' : 'dark'); setShowStaffGearMenu(false); }}
                     >
                       <span className="gear-submenu-item-icon">
                         {theme === 'dark'
@@ -1352,7 +1354,7 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
                     </button>
                     <button
                       className="gear-submenu-item"
-                      onClick={() => { showWelcomeCard(); setShowGearMenu(false); }}
+                      onClick={() => { showWelcomeCard(); setShowStaffGearMenu(false); }}
                     >
                       <span className="gear-submenu-item-icon">
                         <CircleHelp size={14} strokeWidth={1.75} />
