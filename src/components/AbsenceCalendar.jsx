@@ -2271,7 +2271,7 @@ function TechOncallOverrideModal({ weekMonStr, settings, techDateOverrides, elig
   const sortedOverrides = [...(techDateOverrides ?? [])].sort((a, b) => a.start.localeCompare(b.start));
 
   return (
-    <div className="overlay" onClick={onClose}>
+    <div className="overlay-backdrop" onClick={onClose}>
       <div className="overlay-modal" style={{ maxWidth: 380 }} onClick={e => e.stopPropagation()}>
         <div className="overlay-header">
           <span style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
