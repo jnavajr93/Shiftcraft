@@ -2423,26 +2423,6 @@ function TechOncallOverrideModal({ weekMonStr, settings, techDateOverrides, elig
             </div>
           </div>
 
-          {/* Existing overrides */}
-          {sortedOverrides.length > 0 && (
-            <div style={{ borderTop: '1px solid var(--border)', paddingTop: 14 }}>
-              <div style={{ ...OVERRIDE_LABEL_STYLE, marginBottom: 10 }}>Existing Overrides</div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                {sortedOverrides.map(o => (
-                  <div key={o.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 7, background: 'var(--bg-surface)' }}>
-                    <div style={{ width: 8, height: 8, borderRadius: '50%', background: personColor(o.person), flexShrink: 0 }} />
-                    <span style={{ flex: 1, fontSize: 13, color: 'var(--text-primary)', fontWeight: 500 }}>{o.person}</span>
-                    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{formatRange(o.start, o.end)}{o.note ? ` · ${o.note}` : ''}</span>
-                    <button
-                      style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', fontSize: 18, lineHeight: 1, padding: '0 2px', opacity: 0.6 }}
-                      onClick={() => onDelete(o.id)}
-                      title="Remove override"
-                    >×</button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
       </div>
     </div>
