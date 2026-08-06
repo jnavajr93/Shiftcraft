@@ -2234,6 +2234,21 @@ function RangeChooser({ start, end, x, y, onAddAbsence, onClinicClosed, onClose 
 
 // ─── Doctor On-Call Override Modal ─────────────────────────────────────────────
 
+const OVERRIDE_INPUT_STYLE = {
+  padding: '8px 10px', borderRadius: 8, border: '1px solid var(--border)',
+  background: 'var(--bg-surface)', color: 'var(--text-primary)', fontSize: 13, width: '100%',
+};
+const OVERRIDE_LABEL_STYLE = {
+  fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase',
+  letterSpacing: '0.05em', marginBottom: 5, display: 'block',
+};
+const OVERRIDE_SECTION_STYLE = {
+  display: 'flex', flexDirection: 'column', gap: 4,
+};
+const OVERRIDE_BODY_STYLE = {
+  padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 16,
+};
+
 function DocOncallOverrideModal({ initStart, initEnd, existingEntries, onSave, onClose }) {
   const [startStr, setStartStr] = useState(initStart ?? '');
   const [endStr,   setEndStr]   = useState(initEnd   ?? initStart ?? '');
@@ -2257,51 +2272,57 @@ function DocOncallOverrideModal({ initStart, initEnd, existingEntries, onSave, o
 
   return (
     <div className="overlay-backdrop" onClick={onClose}>
-      <div className="overlay-modal" style={{ maxWidth: 380 }} onClick={e => e.stopPropagation()}>
+      <div className="overlay-modal" style={{ maxWidth: 400 }} onClick={e => e.stopPropagation()}>
         <div className="overlay-header">
-          <span style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
+          <span style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ width: 10, height: 10, borderRadius: '50%', background: DOCTOR_ONCALL_COLOR, flexShrink: 0, display: 'inline-block' }} />
-            Dr. On Call · Override
+            Dr. On Call · Coverage Override
           </span>
           <button className="overlay-close" onClick={onClose}><X size={16} /></button>
         </div>
-        <div className="overlay-form">
-          <div className="overlay-field">
-            <label className="overlay-label">From</label>
-            <input type="date" className="overlay-input" value={startStr}
-              onChange={e => handleStartChange(e.target.value)} />
+        <div style={OVERRIDE_BODY_STYLE}>
+          {/* Date row */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div style={OVERRIDE_SECTION_STYLE}>
+              <label style={OVERRIDE_LABEL_STYLE}>From</label>
+              <input type="date" style={OVERRIDE_INPUT_STYLE} value={startStr}
+                onChange={e => handleStartChange(e.target.value)} />
+            </div>
+            <div style={OVERRIDE_SECTION_STYLE}>
+              <label style={OVERRIDE_LABEL_STYLE}>To</label>
+              <input type="date" style={OVERRIDE_INPUT_STYLE} value={endStr} min={startStr}
+                onChange={e => setEndStr(e.target.value)} />
+            </div>
           </div>
-          <div className="overlay-field">
-            <label className="overlay-label">To</label>
-            <input type="date" className="overlay-input" value={endStr} min={startStr}
-              onChange={e => setEndStr(e.target.value)} />
-          </div>
-          <div className="overlay-field">
-            <label className="overlay-label">Doctor</label>
-            <select className="overlay-input" value={person} onChange={e => setPerson(e.target.value)}>
-              <option value="">— Select —</option>
+          {/* Doctor */}
+          <div style={OVERRIDE_SECTION_STYLE}>
+            <label style={OVERRIDE_LABEL_STYLE}>Who covers</label>
+            <select style={OVERRIDE_INPUT_STYLE} value={person} onChange={e => setPerson(e.target.value)}>
+              <option value="">— Select doctor —</option>
               {DOCTORS.map(d => <option key={d} value={d}>{d}</option>)}
             </select>
           </div>
-          <div className="overlay-field">
-            <label className="overlay-label">Note (optional)</label>
-            <input type="text" className="overlay-input" value={note}
-              onChange={e => setNote(e.target.value)} placeholder="e.g. covering swap" maxLength={80} />
+          {/* Note */}
+          <div style={OVERRIDE_SECTION_STYLE}>
+            <label style={OVERRIDE_LABEL_STYLE}>Note <span style={{ fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>(optional)</span></label>
+            <input type="text" style={OVERRIDE_INPUT_STYLE} value={note}
+              onChange={e => setNote(e.target.value)} placeholder="e.g. Holiday swap" maxLength={80} />
           </div>
           <button
             className="btn btn-primary btn-pill"
-            style={{ marginTop: 4, alignSelf: 'flex-end' }}
+            style={{ alignSelf: 'flex-end', minHeight: 36, padding: '0 20px' }}
             disabled={!startStr || !endStr || !person || saving}
             onClick={handleSave}
           >
             {saving ? 'Saving…' : 'Save Override'}
           </button>
           {overlapping.length > 0 && (
-            <div style={{ marginTop: 12, borderTop: '0.5px solid var(--border)', paddingTop: 10 }}>
-              <div className="overlay-label" style={{ marginBottom: 6 }}>Existing Coverage This Period</div>
+            <div style={{ borderTop: '1px solid var(--border)', paddingTop: 14 }}>
+              <div style={{ ...OVERRIDE_LABEL_STYLE, marginBottom: 8 }}>Existing Coverage This Period</div>
               {overlapping.map(o => (
-                <div key={o.id} style={{ fontSize: 11, color: 'var(--text-muted)', padding: '3px 0' }}>
-                  {o.person} · {formatRange(o.start, o.end)}{o.note ? ` · ${o.note}` : ''}
+                <div key={o.id} style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '4px 0', borderBottom: '0.5px solid var(--border)' }}>
+                  <strong style={{ color: 'var(--text-primary)' }}>{o.person}</strong>
+                  <span style={{ marginLeft: 6, color: 'var(--text-muted)' }}>{formatRange(o.start, o.end)}{o.note ? ` · ${o.note}` : ''}</span>
                 </div>
               ))}
             </div>
@@ -2315,7 +2336,7 @@ function DocOncallOverrideModal({ initStart, initEnd, existingEntries, onSave, o
 // ─── Tech On-Call Override Modal ────────────────────────────────────────────────
 
 function TechOncallOverrideModal({ weekMonStr, settings, techDateOverrides, eligiblePool, people, onClose, onSave, onDelete }) {
-  const defaultEnd = addOffsetDays(weekMonStr, 6); // Sunday of same week
+  const defaultEnd = addOffsetDays(weekMonStr, 6);
   const [startStr, setStartStr] = useState(weekMonStr);
   const [endStr,   setEndStr]   = useState(defaultEnd);
   const [note,     setNote]     = useState('');
@@ -2328,10 +2349,6 @@ function TechOncallOverrideModal({ weekMonStr, settings, techDateOverrides, elig
     if (!val) return;
     setStartStr(val);
     if (endStr < val) setEndStr(val);
-  };
-  const handleEndChange = (val) => {
-    if (!val) return;
-    setEndStr(val);
   };
   const handleSave = async (personName) => {
     if (!startStr || !endStr || saving) return;
@@ -2349,70 +2366,81 @@ function TechOncallOverrideModal({ weekMonStr, settings, techDateOverrides, elig
 
   return (
     <div className="overlay-backdrop" onClick={onClose}>
-      <div className="overlay-modal" style={{ maxWidth: 380 }} onClick={e => e.stopPropagation()}>
+      <div className="overlay-modal" style={{ maxWidth: 400 }} onClick={e => e.stopPropagation()}>
         <div className="overlay-header">
-          <span style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
+          <span style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ width: 10, height: 10, borderRadius: '50%', background: ONCALL_COLOR, flexShrink: 0, display: 'inline-block' }} />
-            Tech On Call · Override
+            Tech On Call · Coverage Override
           </span>
           <button className="overlay-close" onClick={onClose}><X size={16} /></button>
         </div>
 
-        <div className="overlay-form">
-          <div className="overlay-field">
-            <label className="overlay-label">From</label>
-            <input type="date" className="overlay-input" value={startStr}
-              onChange={e => handleStartChange(e.target.value)} />
+        <div style={OVERRIDE_BODY_STYLE}>
+          {/* Date row */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div style={OVERRIDE_SECTION_STYLE}>
+              <label style={OVERRIDE_LABEL_STYLE}>From</label>
+              <input type="date" style={OVERRIDE_INPUT_STYLE} value={startStr}
+                onChange={e => handleStartChange(e.target.value)} />
+            </div>
+            <div style={OVERRIDE_SECTION_STYLE}>
+              <label style={OVERRIDE_LABEL_STYLE}>To</label>
+              <input type="date" style={OVERRIDE_INPUT_STYLE} value={endStr} min={startStr}
+                onChange={e => setEndStr(e.target.value)} />
+            </div>
           </div>
-          <div className="overlay-field">
-            <label className="overlay-label">To</label>
-            <input type="date" className="overlay-input" value={endStr} min={startStr}
-              onChange={e => handleEndChange(e.target.value)} />
-          </div>
-          <div className="overlay-field">
-            <label className="overlay-label">Note (optional)</label>
-            <input type="text" className="overlay-input" value={note}
+
+          {/* Note */}
+          <div style={OVERRIDE_SECTION_STYLE}>
+            <label style={OVERRIDE_LABEL_STYLE}>Note <span style={{ fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>(optional)</span></label>
+            <input type="text" style={OVERRIDE_INPUT_STYLE} value={note}
               onChange={e => setNote(e.target.value)} placeholder="e.g. covering swap" maxLength={60} />
           </div>
 
+          {/* Info: who's normally on call */}
           {normalPerson && (
-            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 8, lineHeight: 1.5 }}>
-              Rotation for this period: <strong style={{ color: 'var(--text-primary)' }}>{normalPerson}</strong>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', borderRadius: 8, background: 'var(--bg-surface)', border: '1px solid var(--border)' }}>
+              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Rotation:</span>
+              <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>{normalPerson}</span>
             </div>
           )}
 
-          <div className="overlay-label" style={{ marginBottom: 6 }}>Who covers this period:</div>
-          <div className="oncall-pool-pills">
-            {(eligiblePool ?? []).map(p => (
-              <button
-                key={p.id}
-                className="oncall-pool-pill"
-                disabled={saving || !startStr || !endStr}
-                onClick={() => handleSave(p.name)}
-              >
-                <span className="oncall-pool-pill-dot" style={{ background: p.color }} />
-                {p.name}
-              </button>
-            ))}
+          {/* Person picker */}
+          <div style={OVERRIDE_SECTION_STYLE}>
+            <label style={OVERRIDE_LABEL_STYLE}>Who covers this period</label>
+            <div className="oncall-pool-pills" style={{ gap: 8 }}>
+              {(eligiblePool ?? []).map(p => (
+                <button
+                  key={p.id}
+                  className="oncall-pool-pill"
+                  disabled={saving || !startStr || !endStr}
+                  onClick={() => handleSave(p.name)}
+                >
+                  <span className="oncall-pool-pill-dot" style={{ background: p.color }} />
+                  {p.name}
+                </button>
+              ))}
+            </div>
           </div>
 
+          {/* Existing overrides */}
           {sortedOverrides.length > 0 && (
-            <div style={{ marginTop: 14, borderTop: '0.5px solid var(--border)', paddingTop: 10 }}>
-              <div className="overlay-label" style={{ marginBottom: 6 }}>Existing Overrides</div>
-              {sortedOverrides.map(o => (
-                <div key={o.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, padding: '5px 0', borderBottom: '0.5px solid var(--border)' }}>
-                  <div style={{ width: 7, height: 7, borderRadius: '50%', background: personColor(o.person), flexShrink: 0 }} />
-                  <span style={{ flex: 1, color: 'var(--text-primary)' }}>
-                    {o.person}
-                    <span style={{ color: 'var(--text-muted)' }}> · {formatRange(o.start, o.end)}{o.note ? ` · ${o.note}` : ''}</span>
-                  </span>
-                  <button
-                    style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', fontSize: 16, lineHeight: 1, padding: '0 3px' }}
-                    onClick={() => onDelete(o.id)}
-                    title="Remove override"
-                  >×</button>
-                </div>
-              ))}
+            <div style={{ borderTop: '1px solid var(--border)', paddingTop: 14 }}>
+              <div style={{ ...OVERRIDE_LABEL_STYLE, marginBottom: 10 }}>Existing Overrides</div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                {sortedOverrides.map(o => (
+                  <div key={o.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 7, background: 'var(--bg-surface)' }}>
+                    <div style={{ width: 8, height: 8, borderRadius: '50%', background: personColor(o.person), flexShrink: 0 }} />
+                    <span style={{ flex: 1, fontSize: 13, color: 'var(--text-primary)', fontWeight: 500 }}>{o.person}</span>
+                    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{formatRange(o.start, o.end)}{o.note ? ` · ${o.note}` : ''}</span>
+                    <button
+                      style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', fontSize: 18, lineHeight: 1, padding: '0 2px', opacity: 0.6 }}
+                      onClick={() => onDelete(o.id)}
+                      title="Remove override"
+                    >×</button>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>
