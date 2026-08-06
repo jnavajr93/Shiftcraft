@@ -1016,10 +1016,6 @@ function DoctorOnCallEntryModal({ entry, existingEntries, onSave, onDelete, onCl
 
   const handleSave = async () => {
     if (!canSave) return;
-    const overlaps = (existingEntries ?? [])
-      .filter(e => e.id !== entry?.id)
-      .some(e => e.start <= endD && e.end >= startD);
-    if (overlaps) { setSaveError('Date range overlaps an existing entry — adjust dates first.'); return; }
     setSaveError('');
     setSaving(true);
     await onSave({
@@ -1338,7 +1334,7 @@ function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, o
                 title={label}
                 onMouseEnter={e => showBarTip(e, tipItems)}
                 onMouseLeave={hideBarTip}
-                onClick={isAdmin ? (e) => { e.stopPropagation(); onDoctorOncallBarClick?.(entry, e.currentTarget.getBoundingClientRect()); } : undefined}
+                onClick={isAdmin ? (e) => { e.stopPropagation(); onDoctorOncallBarClick?.(entry, weekMonStr); } : undefined}
               >
                 <span className="absence-bar-label">{label}</span>
               </div>
@@ -1353,7 +1349,7 @@ function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, o
             const segPersonColor = seg.result.isOverride
               ? (people ?? []).find(p => p.name.trim().toLowerCase() === seg.result.person?.trim()?.toLowerCase())?.color ?? ONCALL_COLOR
               : ONCALL_COLOR;
-            const segLabel = `${seg.result.person} · Tech On Call${seg.result.isOverride ? ' (Override)' : ''}`;
+            const segLabel = `${seg.result.person} · ${seg.result.isOverride ? 'On Call Switch' : 'Tech On Call'}`;
             const tipDetail = seg.result.isOverride
               ? `Override · ${formatRange(toDateStr(week[seg.startCol]), toDateStr(week[seg.endCol]))}${seg.result.note ? ` · ${seg.result.note}` : ''}`
               : (() => {
@@ -2236,6 +2232,88 @@ function RangeChooser({ start, end, x, y, onAddAbsence, onClinicClosed, onClose 
 
 // ─── Tech On-Call Override Modal ───────────────────────────────────────────────
 
+// ─── Doctor On-Call Override Modal ─────────────────────────────────────────────
+
+function DocOncallOverrideModal({ initStart, initEnd, existingEntries, onSave, onClose }) {
+  const [startStr, setStartStr] = useState(initStart ?? '');
+  const [endStr,   setEndStr]   = useState(initEnd   ?? initStart ?? '');
+  const [person,   setPerson]   = useState('');
+  const [note,     setNote]     = useState('');
+  const [saving,   setSaving]   = useState(false);
+
+  const handleStartChange = (val) => {
+    setStartStr(val);
+    if (endStr < val) setEndStr(val);
+  };
+  const handleSave = async () => {
+    if (!startStr || !endStr || !person || saving) return;
+    setSaving(true);
+    await onSave({ id: `doc-${Date.now()}`, person, start: startStr, end: endStr, note: note.trim() || null });
+    setSaving(false);
+    onClose();
+  };
+
+  const overlapping = (existingEntries ?? []).filter(e => e.end >= startStr && e.start <= endStr);
+
+  return (
+    <div className="overlay-backdrop" onClick={onClose}>
+      <div className="overlay-modal" style={{ maxWidth: 380 }} onClick={e => e.stopPropagation()}>
+        <div className="overlay-header">
+          <span style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
+            <span style={{ width: 10, height: 10, borderRadius: '50%', background: DOCTOR_ONCALL_COLOR, flexShrink: 0, display: 'inline-block' }} />
+            Dr. On Call · Override
+          </span>
+          <button className="overlay-close" onClick={onClose}><X size={16} /></button>
+        </div>
+        <div className="overlay-form">
+          <div className="overlay-field">
+            <label className="overlay-label">From</label>
+            <input type="date" className="overlay-input" value={startStr}
+              onChange={e => handleStartChange(e.target.value)} />
+          </div>
+          <div className="overlay-field">
+            <label className="overlay-label">To</label>
+            <input type="date" className="overlay-input" value={endStr} min={startStr}
+              onChange={e => setEndStr(e.target.value)} />
+          </div>
+          <div className="overlay-field">
+            <label className="overlay-label">Doctor</label>
+            <select className="overlay-input" value={person} onChange={e => setPerson(e.target.value)}>
+              <option value="">— Select —</option>
+              {DOCTORS.map(d => <option key={d} value={d}>{d}</option>)}
+            </select>
+          </div>
+          <div className="overlay-field">
+            <label className="overlay-label">Note (optional)</label>
+            <input type="text" className="overlay-input" value={note}
+              onChange={e => setNote(e.target.value)} placeholder="e.g. covering swap" maxLength={80} />
+          </div>
+          <button
+            className="btn btn-primary btn-pill"
+            style={{ marginTop: 4, alignSelf: 'flex-end' }}
+            disabled={!startStr || !endStr || !person || saving}
+            onClick={handleSave}
+          >
+            {saving ? 'Saving…' : 'Save Override'}
+          </button>
+          {overlapping.length > 0 && (
+            <div style={{ marginTop: 12, borderTop: '0.5px solid var(--border)', paddingTop: 10 }}>
+              <div className="overlay-label" style={{ marginBottom: 6 }}>Existing Coverage This Period</div>
+              {overlapping.map(o => (
+                <div key={o.id} style={{ fontSize: 11, color: 'var(--text-muted)', padding: '3px 0' }}>
+                  {o.person} · {formatRange(o.start, o.end)}{o.note ? ` · ${o.note}` : ''}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Tech On-Call Override Modal ────────────────────────────────────────────────
+
 function TechOncallOverrideModal({ weekMonStr, settings, techDateOverrides, eligiblePool, people, onClose, onSave, onDelete }) {
   const defaultEnd = addOffsetDays(weekMonStr, 6); // Sunday of same week
   const [startStr, setStartStr] = useState(weekMonStr);
@@ -2248,13 +2326,12 @@ function TechOncallOverrideModal({ weekMonStr, settings, techDateOverrides, elig
 
   const handleStartChange = (val) => {
     if (!val) return;
-    const monday = snapToMonday(val);
-    setStartStr(monday);
-    if (endStr < monday) setEndStr(addOffsetDays(monday, 6));
+    setStartStr(val);
+    if (endStr < val) setEndStr(val);
   };
   const handleEndChange = (val) => {
     if (!val) return;
-    setEndStr(snapToSunday(val));
+    setEndStr(val);
   };
   const handleSave = async (personName) => {
     if (!startStr || !endStr || saving) return;
@@ -2283,12 +2360,12 @@ function TechOncallOverrideModal({ weekMonStr, settings, techDateOverrides, elig
 
         <div className="overlay-form">
           <div className="overlay-field">
-            <label className="overlay-label">From (Monday)</label>
+            <label className="overlay-label">From</label>
             <input type="date" className="overlay-input" value={startStr}
               onChange={e => handleStartChange(e.target.value)} />
           </div>
           <div className="overlay-field">
-            <label className="overlay-label">To (Sunday)</label>
+            <label className="overlay-label">To</label>
             <input type="date" className="overlay-input" value={endStr} min={startStr}
               onChange={e => handleEndChange(e.target.value)} />
           </div>
@@ -3168,7 +3245,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
                       onResearchClick={isAdmin ? handleResearchClick : undefined}
                       showOncallPanel={showOncallPanel}
                       doctorOncall={doctorOncall}
-                      onDoctorOncallBarClick={isAdmin ? (entry) => setDocOncallModal({ entry }) : undefined}
+                      onDoctorOncallBarClick={isAdmin ? (entry, wkMon) => setDocOncallModal({ override: true, initStart: wkMon, initEnd: addOffsetDays(wkMon, 6) }) : undefined}
                     />
                   ))}
                 </div>
@@ -3361,7 +3438,16 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
         />
       )}
 
-      {docOncallModal && isAdmin && (
+      {docOncallModal && isAdmin && docOncallModal.override && (
+        <DocOncallOverrideModal
+          initStart={docOncallModal.initStart}
+          initEnd={docOncallModal.initEnd}
+          existingEntries={doctorOncall}
+          onSave={handleSaveDoctorOncallEntry}
+          onClose={() => setDocOncallModal(null)}
+        />
+      )}
+      {docOncallModal && isAdmin && !docOncallModal.override && (
         <DoctorOnCallEntryModal
           entry={docOncallModal.entry}
           existingEntries={doctorOncall}
