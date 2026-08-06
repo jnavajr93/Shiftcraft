@@ -15,8 +15,7 @@ import {
   formatScribeTimeDisplay,
   OBS_SLOT_TYPES,
 } from '../data/seed.js';
-import { WeekRows } from './PersonOverlay.jsx';
-import { getOnCallForWeek, getPersonNextBlock, formatBlockRange } from '../utils/oncall.js';
+import { getOnCallForDate } from '../utils/oncall.js';
 
 const ONCALL_COLOR = '#f59e0b';
 
@@ -29,7 +28,8 @@ function todayDayIdx(currentWeek) {
 }
 
 export default function MobileStaffView({ onPersonClick, onOpenOnCallRotation, boardTab, setBoardTab }) {
-  const { data, boardClinics, currentWeek, effectiveAdditionalTasks, oncall, oncallOverrides } = useApp();
+  const { data, boardClinics, isAdmin, currentWeek, effectiveAdditionalTasks, oncall, oncallOverrides } = useApp();
+  const showNotPosted = !isAdmin && boardClinics === null;
 
   const [dayIdx, setDayIdx] = useState(() => todayDayIdx(currentWeek) ?? 0);
   useEffect(() => { setDayIdx(todayDayIdx(currentWeek) ?? 0); }, [currentWeek]);
@@ -38,13 +38,13 @@ export default function MobileStaffView({ onPersonClick, onOpenOnCallRotation, b
   // My schedule — single nameSearch state; no separate showSearch phase
   const [myName, setMyName] = useState(() => localStorage.getItem(STORAGE_KEY) ?? '');
   const [nameSearch, setNameSearch] = useState('');
-  const [showMySchedule, setShowMySchedule] = useState(false);
 
-  // Item 1: Dedupe by name — one suggestion per unique person; prefer tech record for color
+  // Item 1: Dedupe by name — one suggestion per unique person; prefer tech record for color.
+  // Clinic tab: exclude triage staff. Triage tab: triage-only (handled separately below).
   const nameSuggestions = nameSearch.trim()
     ? Object.values(
         (data.people ?? [])
-          .filter(p => p.name.toLowerCase().includes(nameSearch.toLowerCase()))
+          .filter(p => p.staffType !== 'triage' && p.name.toLowerCase().includes(nameSearch.toLowerCase()))
           .reduce((acc, p) => {
             const key = p.name.toLowerCase();
             // Keep tech (non-admin) record so color is correct; overwrite admin if tech seen later
@@ -54,39 +54,59 @@ export default function MobileStaffView({ onPersonClick, onOpenOnCallRotation, b
       )
     : [];
 
-  const selectName = (name) => {
-    setMyName(name);
-    localStorage.setItem(STORAGE_KEY, name);
+  // Triage tab suggestions — triage staff only, deduped by name
+  const triageSuggestions = nameSearch.trim()
+    ? Object.values(
+        (data.people ?? [])
+          .filter(p => p.staffType === 'triage' && p.name.toLowerCase().includes(nameSearch.toLowerCase()))
+          .reduce((acc, p) => { acc[p.name.toLowerCase()] = p; return acc; }, {})
+      )
+    : [];
+
+  // Selecting a name from suggestions: save it for the "My Schedule" button,
+  // then open PersonOverlay directly (combined view, correct for dual-role staff).
+  const selectName = (person) => {
+    setMyName(person.name);
+    localStorage.setItem(STORAGE_KEY, person.name);
     setNameSearch('');
-    setShowMySchedule(true);
+    onPersonClick(person.id);
+  };
+
+  // "My Schedule" button: look up the saved name and open PersonOverlay.
+  const openMySchedule = () => {
+    const person = (data.people ?? []).find(
+      p => p.staffType !== 'triage' && p.name.toLowerCase() === myName.toLowerCase()
+    ) ?? (data.people ?? []).find(p => p.name.toLowerCase() === myName.toLowerCase());
+    if (person) onPersonClick(person.id);
   };
 
   const clearMyName = () => {
     setMyName('');
     localStorage.removeItem(STORAGE_KEY);
-    setShowMySchedule(false);
   };
 
-  // Collect ALL person IDs matching the name (tech + admin linked records both contribute)
-  const myPersonIds = myName
-    ? (data.people ?? [])
-        .filter(p => p.name.toLowerCase() === myName.toLowerCase())
-        .map(p => p.id)
-    : [];
+  // Effective date for on-call pills:
+  // Always use today so the pill always reflects who is actually on call right now,
+  // regardless of which week is being viewed.
+  const oncallEffectiveDate = (() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  })();
 
-  // Color for the avatar dot in the sheet header — prefer tech record
-  const myPersonColor = myName
-    ? ((data.people ?? []).find(p => p.name.toLowerCase() === myName.toLowerCase() && (p.staffType ?? 'tech') !== 'admin')
-        ?? (data.people ?? []).find(p => p.name.toLowerCase() === myName.toLowerCase()))?.color ?? 'var(--text-muted)'
-    : 'var(--text-muted)';
-
-  // On-call pill — current week
+  // On-call pills — uses today for current week so mid-week switches are reflected
   const onCallForWeek = (oncall?.rotation?.length && oncall?.anchorWeek)
-    ? getOnCallForWeek(currentWeek, oncall, oncallOverrides ?? [])
+    ? getOnCallForDate(oncallEffectiveDate, oncall, oncallOverrides ?? [], oncall?.techDateOverrides ?? [])
     : null;
   const onCallPersonColor = onCallForWeek
     ? ((data.people ?? []).find(p => p.name.trim().toLowerCase() === onCallForWeek.person.trim().toLowerCase())?.color ?? ONCALL_COLOR)
     : null;
+
+  // Doctor on-call pill — use today for current week, Monday for others
+  const doctorOnCallForWeek = (() => {
+    const entries = oncall?.doctorOncall;
+    if (!entries?.length) return null;
+    return entries.find(e => e.start <= oncallEffectiveDate && e.end >= oncallEffectiveDate) ?? null;
+  })();
 
   // Touch swipe to change day
   const touchStartX = useRef(null);
@@ -101,9 +121,10 @@ export default function MobileStaffView({ onPersonClick, onOpenOnCallRotation, b
   };
 
   const day = boardClinics ? DAYS[dayIdx] : null;
-  const dayClinics = boardClinics ? boardClinics.filter(c => c.day === day && c.open) : [];
-  // Item 3: bottom-sheet is the only path — no full-page view exists
-  const sheetOpen = showMySchedule && myPersonIds.length > 0;
+  const dayClinics = boardClinics ? boardClinics.filter(c =>
+    c.day === day && c.open &&
+    getRenderedSlotEntries(c).some(([, slotVal]) => !!getSlotPersonId(slotVal))
+  ) : [];
 
   return (
     <div className="mobile-staff-view">
@@ -120,13 +141,84 @@ export default function MobileStaffView({ onPersonClick, onOpenOnCallRotation, b
             className={`board-tab-btn${boardTab === 'triage' ? ' active' : ''}`}
             onClick={() => setBoardTab('triage')}
           >
-            Triage
+            Non Clinical
           </button>
         </div>
       )}
 
       {boardTab === 'triage' ? (
-        <TriageBoard myName={myName} />
+        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden', minHeight: 0 }}>
+          <div className="mobile-name-bar">
+            <div className="mobile-name-search-wrap">
+              <Search size={15} className="mobile-search-icon" />
+              <input
+                className="mobile-name-input"
+                type="text"
+                placeholder="Search Staff…"
+                value={nameSearch}
+                onChange={e => setNameSearch(e.target.value)}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+              />
+              {triageSuggestions.length > 0 && (
+                <div className="mobile-name-suggestions">
+                  {triageSuggestions.map(p => (
+                    <button
+                      key={p.id}
+                      className="mobile-name-suggestion"
+                      onClick={() => { onPersonClick(p.id); setNameSearch(''); }}
+                    >
+                      <div className="dot" style={{ background: p.color }} />
+                      {p.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="staff-notice-bar staff-notice-bar--mobile">
+            <div className="staff-notice-text">
+              <AlertTriangle size={12} />
+              <span>The schedule is subject to change with short notice. It is your responsibility to review your schedule daily.</span>
+            </div>
+          </div>
+          {showNotPosted ? (
+            <div style={{
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              height: 260, color: 'var(--text-muted)', fontSize: 14, flexDirection: 'column', gap: 8,
+            }}>
+              <span style={{ fontSize: 18, opacity: 0.4 }}>📋</span>
+              Schedule not yet posted for this week.
+            </div>
+          ) : (
+            <>
+              <div className="mobile-day-tabs">
+                {DAYS.map((d, i) => (
+                  <button
+                    key={d}
+                    className={[
+                      'mobile-day-tab',
+                      i === dayIdx ? 'active' : '',
+                      i === todayIdx ? 'today' : '',
+                    ].filter(Boolean).join(' ')}
+                    onClick={() => setDayIdx(i)}
+                  >
+                    {d}
+                  </button>
+                ))}
+              </div>
+              <div
+                className="mobile-day-content"
+                onTouchStart={handleTouchStart}
+                onTouchEnd={handleTouchEnd}
+              >
+                <TriageBoard myName={myName} searchQuery={nameSearch} onPersonClick={onPersonClick} mobileDayIdx={dayIdx} />
+              </div>
+            </>
+          )}
+        </div>
       ) : (
       <>
       {/* Item 5: single-field search bar — no two-step tap-then-type */}
@@ -136,9 +228,36 @@ export default function MobileStaffView({ onPersonClick, onOpenOnCallRotation, b
         nameSuggestions={nameSuggestions}
         onNameChange={setNameSearch}
         onSelectName={selectName}
-        onShowMySchedule={() => setShowMySchedule(true)}
+        onShowMySchedule={openMySchedule}
         onClearMyName={clearMyName}
       />
+
+      {/* Standing staff notice + on-call pills — always visible */}
+      <div className="staff-notice-bar staff-notice-bar--mobile">
+        <div className="staff-notice-text">
+          <AlertTriangle size={12} />
+          <span>The schedule is subject to change with short notice. It is your responsibility to review your schedule daily.</span>
+        </div>
+        <div className="staff-oncall-pills">
+          {doctorOnCallForWeek && (
+            <span
+              className="staff-oncall-pill staff-doctor-oncall-pill"
+              title={`Dr. On Call: ${doctorOnCallForWeek.person}${doctorOnCallForWeek.note ? ` · ${doctorOnCallForWeek.note}` : ''}`}
+            >
+              <PhoneCall size={11} />
+              <span className="staff-oncall-pill-dot" style={{ background: '#0891b2' }} />
+              <span>Dr. On Call: {doctorOnCallForWeek.person}</span>
+            </span>
+          )}
+          {onCallForWeek && (
+            <button className="staff-oncall-pill" onClick={onOpenOnCallRotation} title="View on-call rotation">
+              <PhoneCall size={11} />
+              <span className="staff-oncall-pill-dot" style={{ background: onCallPersonColor }} />
+              <span>On Call: {onCallForWeek.person}</span>
+            </button>
+          )}
+        </div>
+      </div>
 
       {boardClinics === null ? (
         <div className="mobile-not-posted">
@@ -164,21 +283,6 @@ export default function MobileStaffView({ onPersonClick, onOpenOnCallRotation, b
             ))}
           </div>
 
-          {/* Standing staff notice + on-call pill */}
-          <div className="staff-notice-bar staff-notice-bar--mobile">
-            <div className="staff-notice-text">
-              <AlertTriangle size={12} />
-              <span>The schedule is subject to change with short notice. It is your responsibility to review your schedule daily.</span>
-            </div>
-            {onCallForWeek && (
-              <button className="staff-oncall-pill" onClick={onOpenOnCallRotation} title="View on-call rotation">
-                <PhoneCall size={11} />
-                <span className="staff-oncall-pill-dot" style={{ background: onCallPersonColor }} />
-                <span>On Call: {onCallForWeek.person}</span>
-              </button>
-            )}
-          </div>
-
           {/* Day content */}
           <div
             className="mobile-day-content"
@@ -201,52 +305,6 @@ export default function MobileStaffView({ onPersonClick, onOpenOnCallRotation, b
         </>
       )}
 
-      {/* My schedule — bottom sheet (same presentation as PersonOverlay on mobile) */}
-      {sheetOpen && (() => {
-        const myNextBlock = (oncall?.rotation?.length && oncall?.anchorWeek)
-          ? getPersonNextBlock(myName, oncall, currentWeek)
-          : null;
-        return (
-          <div className="bottom-sheet-wrapper">
-            <div className="bottom-sheet-backdrop" onClick={() => setShowMySchedule(false)} />
-            <div className="bottom-sheet">
-              <div className="sheet-handle" />
-              <div className="overlay-header">
-                <div className="dot-lg" style={{ background: myPersonColor }} />
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontSize: 20, fontWeight: 500 }}>{myName}'s Week</div>
-                </div>
-                <button className="overlay-close" onClick={() => setShowMySchedule(false)} aria-label="Close">
-                  <X size={16} />
-                </button>
-              </div>
-              <div className="mobile-my-schedule-body">
-                <WeekRows
-                  personIds={myPersonIds}
-                  clinics={boardClinics ?? []}
-                  additionalTasks={effectiveAdditionalTasks}
-                  monday={mondayOfWeek(currentWeek)}
-                />
-                {myNextBlock && (
-                  <button className="overlay-oncall-row" onClick={onOpenOnCallRotation}>
-                    <PhoneCall size={13} style={{ color: ONCALL_COLOR, flexShrink: 0 }} />
-                    <span className="overlay-oncall-row-label" style={{ color: ONCALL_COLOR }}>
-                      {myNextBlock.isCurrent ? 'On Call Now:' : 'On Call:'}
-                    </span>
-                    <span className="overlay-oncall-row-range">
-                      {formatBlockRange(myNextBlock.startWeek, myNextBlock.endWeek)}
-                    </span>
-                  </button>
-                )}
-              </div>
-              <div className="overlay-schedule-notice">
-                <AlertTriangle size={12} />
-                <span>The schedule is subject to change with short notice.<br />It is your responsibility to review your schedule daily.</span>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
       </>
       )}
     </div>
@@ -279,7 +337,7 @@ function MobileNameBar({ myName, nameSearch, nameSuggestions, onNameChange, onSe
           <input
             className="mobile-name-input"
             type="text"
-            placeholder="Find My Schedule…"
+            placeholder="Search Staff…"
             value={nameSearch}
             onChange={e => onNameChange(e.target.value)}
             autoComplete="off"
@@ -290,7 +348,7 @@ function MobileNameBar({ myName, nameSearch, nameSuggestions, onNameChange, onSe
           {nameSuggestions.length > 0 && (
             <div className="mobile-name-suggestions">
               {nameSuggestions.map(p => (
-                <button key={p.id} className="mobile-name-suggestion" onClick={() => onSelectName(p.name)}>
+                <button key={p.id} className="mobile-name-suggestion" onClick={() => onSelectName(p)}>
                   <div className="dot" style={{ background: p.color }} />
                   {p.name}
                 </button>

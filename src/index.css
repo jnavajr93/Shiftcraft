@@ -3032,6 +3032,16 @@ html, body, #root {
   color: var(--text-primary);
 }
 
+/* ─── Triage Card Grid (desktop) ─────────────────────────────────────────── */
+.triage-card-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(200px, 1fr));
+  gap: 10px;
+  min-width: 1000px;
+  padding: 16px;
+  align-items: start;
+}
+
 /* ─── Triage Board ────────────────────────────────────────────────────────── */
 .triage-board {
   flex: 1;

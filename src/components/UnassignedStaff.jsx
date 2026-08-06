@@ -37,7 +37,7 @@ export default function UnassignedStaff({ onPersonClick }) {
     return result;
   }
 
-  const isTech  = p => (p.staffType ?? 'tech') !== 'admin';
+  const isTech  = p => (p.staffType ?? 'tech') !== 'admin' && p.staffType !== 'triage' && p.staffType !== 'administrative';
   const isAdmin = p => p.staffType === 'admin';
 
   const techCanonical  = buildCanonical(isTech);

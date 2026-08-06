@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import { Trash2, Plus, Pencil, GripVertical, X, Upload, ArrowLeft, PhoneCall, AlertTriangle, CheckCircle } from 'lucide-react';
+import { Trash2, Plus, Pencil, GripVertical, X, Upload, ArrowLeft, PhoneCall, AlertTriangle, CheckCircle, Search } from 'lucide-react';
 import {
   DndContext, closestCenter, PointerSensor, useSensor, useSensors,
 } from '@dnd-kit/core';
@@ -8,6 +8,7 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { useApp } from '../context/AppContext.jsx';
+import { TimeRangePicker } from './TimeRangePicker.jsx';
 import {
   generateId, DAYS, minutesToTime, ROLES, EMPLOYMENT_TYPES, SKILLS, ADMIN_SKILLS,
   ACCOMMODATION_TYPES, EARLY_LEAVE_REASONS, accommodationLabel,
@@ -18,6 +19,19 @@ import ClinicConfig from './ClinicConfig.jsx';
 const EXPORT_VERSION = 'shiftcraft-v1';
 
 const GRADE_OPTIONS = ['A', 'B', 'C', 'T'];
+const TRIAGE_SKILLS = ['Scanning/Sorting/Records', 'NP Calls', 'Phressia', 'Triage & Overflow', 'NP Attachments'];
+
+const toTimeInput = (min) => {
+  if (min == null) return '';
+  const h = String(Math.floor(min / 60)).padStart(2, '0');
+  const m = String(min % 60).padStart(2, '0');
+  return `${h}:${m}`;
+};
+const fromTimeInput = (str) => {
+  if (!str) return null;
+  const [h, m] = str.split(':').map(Number);
+  return h * 60 + (m || 0);
+};
 const PRESET_COLORS = [
   // Blues
   '#2563eb','#1d4ed8','#1e40af','#3b82f6','#60a5fa','#0284c7','#0369a1','#075985',
@@ -261,6 +275,8 @@ function PersonCard({ person, providers, locations }) {
   const { updatePerson, deletePerson, data } = useApp();
   const [showAccForm, setShowAccForm] = useState(false);
   const [showColorPicker, setShowColorPicker] = useState(false);
+  const [savedFlash, setSavedFlash] = useState(false);
+  const savedTimerRef = useRef(null);
   const colorPickerRef = useRef(null);
   useEffect(() => {
     if (!showColorPicker) return;
@@ -272,7 +288,12 @@ function PersonCard({ person, providers, locations }) {
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
   }, [showColorPicker]);
-  const up = (field, value) => updatePerson(person.id, { [field]: value });
+  const triggerSaved = () => {
+    if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    setSavedFlash(true);
+    savedTimerRef.current = setTimeout(() => setSavedFlash(false), 2000);
+  };
+  const up = (field, value) => { updatePerson(person.id, { [field]: value }); triggerSaved(); };
 
   // ── Name edit state ──
   const [editName, setEditName] = useState(person.name);
@@ -297,7 +318,7 @@ function PersonCard({ person, providers, locations }) {
     }
     const dup = checkExactDuplicate(trimmed, person.staffType, data.people, person.id);
     if (dup === 'same-role') {
-      const role = person.staffType === 'admin' ? 'Admin' : person.staffType === 'triage' ? 'Triage' : 'Tech';
+      const role = person.staffType === 'admin' ? 'Front Desk' : person.staffType === 'triage' ? 'Triage' : person.staffType === 'administrative' ? 'Admin' : 'Tech';
       setNameError(`A ${role} staff member named "${trimmed}" already exists`);
       setEditName(person.name);
       setNearMatchWarning(null);
@@ -452,7 +473,7 @@ function PersonCard({ person, providers, locations }) {
               {et}
             </button>
           ))}
-          {person.staffType !== 'admin' && (
+          {person.staffType !== 'admin' && person.staffType !== 'administrative' && (
             <button
               className={`pill small${person.roles.includes('On Call') ? ' pill-oncall-active' : ''}`}
               style={{ display: 'flex', alignItems: 'center', gap: 4 }}
@@ -483,84 +504,97 @@ function PersonCard({ person, providers, locations }) {
         </div>
       </div>
 
-      {/* Roles */}
-      <div className="form-group">
-        {person.staffType === 'admin' ? (
-          <>
-            <label className="form-label">Roles</label>
-            <div style={{ fontSize: 12, color: 'var(--text-muted)', fontStyle: 'italic', padding: '2px 0' }}>
-              Roles will be configured later
-            </div>
-          </>
-        ) : (
-          <>
-            <label className="form-label">Roles <span style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'none', fontWeight: 400 }}>(first = primary)</span></label>
-            <div className="pill-group">
-              {ROLES.map(r => {
-                const idx = person.roles.indexOf(r);
-                const isActive = idx !== -1;
-                return (
-                  <button
-                    key={r}
-                    className={`pill${isActive ? ' active' : ''}`}
-                    onClick={() => up('roles', toggleArr(person.roles, r))}
-                  >
-                    {isActive ? `${idx + 1}. ` : ''}{r}
-                  </button>
-                );
-              })}
-            </div>
-          </>
-        )}
-      </div>
-
-      {/* Skills */}
-      <div className="form-group">
-        <label className="form-label">Skills</label>
-        <div className="pill-group">
-          {(person.staffType === 'admin' ? ADMIN_SKILLS : SKILLS).map(s => (
-            <button
-              key={s}
-              className={`pill small${(person.skills ?? []).includes(s) ? ' active' : ''}`}
-              onClick={() => up('skills', toggleArr(person.skills ?? [], s))}
-            >{s}</button>
-          ))}
+      {/* Default shift hours — triage only */}
+      {person.staffType === 'triage' && (
+        <div className="form-group">
+          <label className="form-label">Default Shift Hours</label>
+          <TimeRangePicker
+            defaultStart={person.shiftStart ?? null}
+            defaultEnd={person.shiftEnd ?? null}
+            defaultEndIsClose={false}
+            onSave={(s, e) => {
+              up('shiftStart', s ?? null);
+              up('shiftEnd', typeof e === 'number' ? e : null);
+            }}
+          />
         </div>
-      </div>
+      )}
 
-      {/* Preferred locations */}
-      <div className="form-group">
-        <label className="form-label">Preferred Locations <span style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'none', fontWeight: 400 }}>(first = top)</span></label>
-        <div className="pill-group">
-          {locations.map(l => {
-            const idx = (person.preferredLocations ?? []).indexOf(l);
-            const isActive = idx !== -1;
-            return (
+      {/* Roles — tech only */}
+      {(person.staffType ?? 'tech') === 'tech' && (
+        <div className="form-group">
+          <label className="form-label">Roles <span style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'none', fontWeight: 400 }}>(first = primary)</span></label>
+          <div className="pill-group">
+            {ROLES.map(r => {
+              const idx = person.roles.indexOf(r);
+              const isActive = idx !== -1;
+              return (
+                <button
+                  key={r}
+                  className={`pill${isActive ? ' active' : ''}`}
+                  onClick={() => up('roles', toggleArr(person.roles, r))}
+                >
+                  {isActive ? `${idx + 1}. ` : ''}{r}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Skills — tech (general) or triage (specific); hidden for admin/administrative */}
+      {person.staffType !== 'admin' && person.staffType !== 'administrative' && (
+        <div className="form-group">
+          <label className="form-label">Skills</label>
+          <div className="pill-group">
+            {(person.staffType === 'triage' ? TRIAGE_SKILLS : SKILLS).map(s => (
               <button
-                key={l}
-                className={`pill small${isActive ? ' active' : ''}`}
-                onClick={() => togglePrefLocation(l)}
-              >
-                {isActive ? `${idx + 1}. ` : ''}{l}
-              </button>
-            );
-          })}
+                key={s}
+                className={`pill small${(person.skills ?? []).includes(s) ? ' active' : ''}`}
+                onClick={() => up('skills', toggleArr(person.skills ?? [], s))}
+              >{s}</button>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* Locked to */}
-      <div className="form-group">
-        <label className="form-label">Locked to Provider <span style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'none', fontWeight: 400 }}>(none = flexible)</span></label>
-        <div className="pill-group">
-          {providers.map(p => (
-            <button
-              key={p.name}
-              className={`pill small${lockedToHasProvider(person.lockedTo, p.name) ? ' active' : ''}`}
-              onClick={() => up('lockedTo', lockedToToggleProvider(person.lockedTo, p.name))}
-            >{p.name}</button>
-          ))}
+      {/* Preferred locations — not shown for triage or administrative */}
+      {person.staffType !== 'triage' && person.staffType !== 'administrative' && (
+        <div className="form-group">
+          <label className="form-label">Preferred Locations <span style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'none', fontWeight: 400 }}>(first = top)</span></label>
+          <div className="pill-group">
+            {locations.map(l => {
+              const idx = (person.preferredLocations ?? []).indexOf(l);
+              const isActive = idx !== -1;
+              return (
+                <button
+                  key={l}
+                  className={`pill small${isActive ? ' active' : ''}`}
+                  onClick={() => togglePrefLocation(l)}
+                >
+                  {isActive ? `${idx + 1}. ` : ''}{l}
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
+
+      {/* Locked to — not shown for triage or administrative */}
+      {person.staffType !== 'triage' && person.staffType !== 'administrative' && (
+        <div className="form-group">
+          <label className="form-label">Locked to Provider <span style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'none', fontWeight: 400 }}>(none = flexible)</span></label>
+          <div className="pill-group">
+            {providers.map(p => (
+              <button
+                key={p.name}
+                className={`pill small${lockedToHasProvider(person.lockedTo, p.name) ? ' active' : ''}`}
+                onClick={() => up('lockedTo', lockedToToggleProvider(person.lockedTo, p.name))}
+              >{p.name}</button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Days off */}
       <div className="form-group">
@@ -634,6 +668,21 @@ function PersonCard({ person, providers, locations }) {
           style={{ width: 100 }}
         />
       </div>
+
+      {/* Save confirmation */}
+      <button
+        className="btn btn-pill"
+        style={{
+          width: '100%', minHeight: 32, fontSize: 12, marginTop: 4,
+          background: savedFlash ? '#22c55e' : undefined,
+          color: savedFlash ? '#fff' : undefined,
+          borderColor: savedFlash ? '#22c55e' : undefined,
+          transition: 'background 0.25s, color 0.25s, border-color 0.25s',
+        }}
+        onClick={triggerSaved}
+      >
+        {savedFlash ? <><CheckCircle size={12} /> Saved</> : 'Save'}
+      </button>
     </div>
   );
 }
@@ -658,6 +707,8 @@ function AddPersonModal({ onClose, existingPeople, providers, locations, default
     lockedTo: [],
     daysOff: [],
     targetHours: 38,
+    shiftStart: null,
+    shiftEnd: null,
   });
   const [nameError, setNameError] = useState('');
   const [shake, setShake] = useState(false);
@@ -692,7 +743,7 @@ function AddPersonModal({ onClose, existingPeople, providers, locations, default
     }
     const dup = checkExactDuplicate(trimmed, form.staffType, existingPeople);
     if (dup === 'same-role') {
-      const role = form.staffType === 'admin' ? 'Admin' : form.staffType === 'triage' ? 'Triage' : 'Tech';
+      const role = form.staffType === 'admin' ? 'Front Desk' : form.staffType === 'triage' ? 'Triage' : form.staffType === 'administrative' ? 'Admin' : 'Tech';
       setNameError(`A ${role} staff member with this name already exists`);
       triggerShake();
       return false;
@@ -733,6 +784,8 @@ function AddPersonModal({ onClose, existingPeople, providers, locations, default
       availabilityWindows: {},
       accommodations: [],
       targetHours: form.targetHours,
+      shiftStart: form.shiftStart,
+      shiftEnd: form.shiftEnd,
       linkedPersonId: shouldLink ? matchingOtherType.id : null,
     };
     addPerson(person);
@@ -794,7 +847,7 @@ function AddPersonModal({ onClose, existingPeople, providers, locations, default
                   A staff card with this name already exists:
                 </div>
                 {matchingOtherTypes.map(p => {
-                  const typeLabel = p.staffType === 'admin' ? 'Admin' : p.staffType === 'triage' ? 'Triage' : 'Tech';
+                  const typeLabel = p.staffType === 'admin' ? 'Front Desk' : p.staffType === 'triage' ? 'Triage' : p.staffType === 'administrative' ? 'Admin' : 'Tech';
                   return (
                     <div key={p.id} style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 4 }}>
                       <span className="dot" style={{ background: p.color, display: 'inline-block', width: 8, height: 8, borderRadius: '50%', marginRight: 6 }} />
@@ -857,68 +910,83 @@ function AddPersonModal({ onClose, existingPeople, providers, locations, default
             </div>
           </div>
 
-          {/* Roles */}
-          <div className="form-group" style={{ marginBottom: 0 }}>
-            {form.staffType === 'admin' ? (
-              <>
-                <label className="form-label">Roles</label>
-                <div style={{ fontSize: 12, color: 'var(--text-muted)', fontStyle: 'italic', padding: '2px 0' }}>
-                  Roles Will Be Configured Later
-                </div>
-              </>
-            ) : (
-              <>
-                <label className="form-label">Roles <span style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'none', fontWeight: 400 }}>(first = primary)</span></label>
-                <div className="pill-group">
-                  {ROLES.map(r => {
-                    const idx = form.roles.indexOf(r);
-                    const isActive = idx !== -1;
-                    return (
-                      <button key={r} className={`pill${isActive ? ' active' : ''}`} onClick={() => set('roles', toggleArr(form.roles, r))}>
-                        {isActive ? `${idx + 1}. ` : ''}{r}
-                      </button>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-          </div>
-
-          {/* Skills */}
-          <div className="form-group" style={{ marginBottom: 0 }}>
-            <label className="form-label">Skills</label>
-            <div className="pill-group">
-              {(form.staffType === 'admin' ? ADMIN_SKILLS : SKILLS).map(s => (
-                <button key={s} className={`pill small${form.skills.includes(s) ? ' active' : ''}`} onClick={() => set('skills', toggleArr(form.skills, s))}>{s}</button>
-              ))}
+          {/* Default shift hours — triage only */}
+          {form.staffType === 'triage' && (
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label className="form-label">Default Shift Hours</label>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <input type="time" className="form-input" style={{ width: 120 }}
+                  value={toTimeInput(form.shiftStart ?? null)}
+                  onChange={e => set('shiftStart', fromTimeInput(e.target.value))}
+                />
+                <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>–</span>
+                <input type="time" className="form-input" style={{ width: 120 }}
+                  value={toTimeInput(form.shiftEnd ?? null)}
+                  onChange={e => set('shiftEnd', fromTimeInput(e.target.value))}
+                />
+              </div>
             </div>
-          </div>
+          )}
 
-          {/* Preferred locations */}
-          <div className="form-group" style={{ marginBottom: 0 }}>
-            <label className="form-label">Preferred Locations <span style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'none', fontWeight: 400 }}>(first = top)</span></label>
-            <div className="pill-group">
-              {locations.map(l => {
-                const idx = form.preferredLocations.indexOf(l);
-                const isActive = idx !== -1;
-                return (
-                  <button key={l} className={`pill small${isActive ? ' active' : ''}`} onClick={() => togglePrefLocation(l)}>
-                    {isActive ? `${idx + 1}. ` : ''}{l}
-                  </button>
-                );
-              })}
+          {/* Roles — tech only */}
+          {(form.staffType ?? 'tech') === 'tech' && (
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label className="form-label">Roles <span style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'none', fontWeight: 400 }}>(first = primary)</span></label>
+              <div className="pill-group">
+                {ROLES.map(r => {
+                  const idx = form.roles.indexOf(r);
+                  const isActive = idx !== -1;
+                  return (
+                    <button key={r} className={`pill${isActive ? ' active' : ''}`} onClick={() => set('roles', toggleArr(form.roles, r))}>
+                      {isActive ? `${idx + 1}. ` : ''}{r}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
 
-          {/* Locked to provider */}
-          <div className="form-group" style={{ marginBottom: 0 }}>
-            <label className="form-label">Locked to Provider <span style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'none', fontWeight: 400 }}>(none = flexible)</span></label>
-            <div className="pill-group">
-              {providers.map(p => (
-                <button key={p.name} className={`pill small${lockedToHasProvider(form.lockedTo, p.name) ? ' active' : ''}`} onClick={() => set('lockedTo', lockedToToggleProvider(form.lockedTo, p.name))}>{p.name}</button>
-              ))}
+          {/* Skills — tech (general) or triage (specific); hidden for admin/administrative */}
+          {form.staffType !== 'admin' && form.staffType !== 'administrative' && (
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label className="form-label">Skills</label>
+              <div className="pill-group">
+                {(form.staffType === 'triage' ? TRIAGE_SKILLS : SKILLS).map(s => (
+                  <button key={s} className={`pill small${form.skills.includes(s) ? ' active' : ''}`} onClick={() => set('skills', toggleArr(form.skills, s))}>{s}</button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
+
+          {/* Preferred locations — not shown for triage or administrative */}
+          {form.staffType !== 'triage' && form.staffType !== 'administrative' && (
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label className="form-label">Preferred Locations <span style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'none', fontWeight: 400 }}>(first = top)</span></label>
+              <div className="pill-group">
+                {locations.map(l => {
+                  const idx = form.preferredLocations.indexOf(l);
+                  const isActive = idx !== -1;
+                  return (
+                    <button key={l} className={`pill small${isActive ? ' active' : ''}`} onClick={() => togglePrefLocation(l)}>
+                      {isActive ? `${idx + 1}. ` : ''}{l}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Locked to provider — not shown for triage or administrative */}
+          {form.staffType !== 'triage' && form.staffType !== 'administrative' && (
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label className="form-label">Locked to Provider <span style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'none', fontWeight: 400 }}>(none = flexible)</span></label>
+              <div className="pill-group">
+                {providers.map(p => (
+                  <button key={p.name} className={`pill small${lockedToHasProvider(form.lockedTo, p.name) ? ' active' : ''}`} onClick={() => set('lockedTo', lockedToToggleProvider(form.lockedTo, p.name))}>{p.name}</button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Days off */}
           <div className="form-group" style={{ marginBottom: 0 }}>
@@ -946,7 +1014,9 @@ function AddPersonModal({ onClose, existingPeople, providers, locations, default
         {/* Footer */}
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', padding: '12px 20px', borderTop: '0.5px solid var(--border)', flexShrink: 0 }}>
           <button className="btn" style={{ minHeight: 40 }} onClick={onClose}>Cancel</button>
-          <button className="btn btn-primary" style={{ minHeight: 40 }} onClick={handleSave}>Add To Roster</button>
+          <button className="btn btn-primary" style={{ minHeight: 40, gap: 6 }} onClick={handleSave}>
+            <CheckCircle size={14} /> Save Staff Member
+          </button>
         </div>
       </div>
     </div>
@@ -1002,6 +1072,7 @@ function StaffTab() {
   const { data, reorderPeople } = useApp();
   const [showModal, setShowModal] = useState(false);
   const [staffSubTab, setStaffSubTab] = useState('tech');
+  const [staffSearch, setStaffSearch] = useState('');
 
   const sensors = useSensors(useSensor(PointerSensor, {
     activationConstraint: { distance: 5 },
@@ -1014,30 +1085,57 @@ function StaffTab() {
     reorderPeople(arrayMove(data.people, oldIndex, newIndex));
   };
 
-  const techPeople = data.people.filter(p => (p.staffType ?? 'tech') !== 'admin' && p.staffType !== 'triage');
-  const adminPeople = data.people.filter(p => p.staffType === 'admin');
-  const triagePeople = data.people.filter(p => p.staffType === 'triage');
-  const visiblePeople = staffSubTab === 'tech' ? techPeople : staffSubTab === 'admin' ? adminPeople : triagePeople;
+  const techPeople           = data.people.filter(p => (p.staffType ?? 'tech') !== 'admin' && p.staffType !== 'triage' && p.staffType !== 'administrative');
+  const adminPeople          = data.people.filter(p => p.staffType === 'admin');
+  const triagePeople         = data.people.filter(p => p.staffType === 'triage');
+  const administrativePeople = data.people.filter(p => p.staffType === 'administrative');
+
+  const searchQuery = staffSearch.trim().toLowerCase();
+  const isSearching = searchQuery.length > 0;
+  const visiblePeople = isSearching
+    ? data.people.filter(p => p.name.toLowerCase().includes(searchQuery))
+    : staffSubTab === 'tech'           ? techPeople
+    : staffSubTab === 'admin'          ? adminPeople
+    : staffSubTab === 'triage'         ? triagePeople
+    : administrativePeople;
 
   return (
     <div className="setup-content">
+      {/* Search bar — same style as the board Search Staff bar */}
+      <div className="search-wrap" style={{ marginBottom: 12 }}>
+        <span className="search-icon"><Search size={14} /></span>
+        <input
+          className="search-input"
+          type="search"
+          placeholder="Search staff by name…"
+          value={staffSearch}
+          onChange={e => setStaffSearch(e.target.value)}
+        />
+      </div>
+
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
         <div style={{ display: 'flex', gap: 4 }}>
           {[
-            { id: 'tech', label: 'Tech', count: techPeople.length },
-            { id: 'admin', label: 'Admin', count: adminPeople.length },
-            { id: 'triage', label: 'Triage', count: triagePeople.length },
+            { id: 'tech',           label: 'Tech',       count: techPeople.length },
+            { id: 'admin',          label: 'Front Desk', count: adminPeople.length },
+            { id: 'triage',         label: 'Triage',     count: triagePeople.length },
+            { id: 'administrative', label: 'Admin',      count: administrativePeople.length },
           ].map(({ id, label, count }) => (
             <button
               key={id}
-              className={`setup-subtab${staffSubTab === id ? ' active' : ''}`}
-              style={{ fontSize: 12, padding: '4px 12px' }}
-              onClick={() => setStaffSubTab(id)}
+              className={`setup-subtab${!isSearching && staffSubTab === id ? ' active' : ''}`}
+              style={{ fontSize: 12, padding: '4px 12px', opacity: isSearching ? 0.4 : 1 }}
+              onClick={() => { setStaffSubTab(id); setStaffSearch(''); }}
             >
               {label}
               <span style={{ marginLeft: 5, opacity: 0.6, fontWeight: 400 }}>({count})</span>
             </button>
           ))}
+          {isSearching && (
+            <span style={{ fontSize: 12, color: 'var(--text-muted)', alignSelf: 'center', marginLeft: 6 }}>
+              {visiblePeople.length} result{visiblePeople.length !== 1 ? 's' : ''}
+            </span>
+          )}
         </div>
         <button className="btn btn-primary" onClick={() => setShowModal(true)}>
           <Plus size={15} /> Add Person
@@ -1054,6 +1152,11 @@ function StaffTab() {
                 locations={data.locations}
               />
             ))}
+            {isSearching && visiblePeople.length === 0 && (
+              <div style={{ color: 'var(--text-muted)', fontSize: 13, padding: '24px 0' }}>
+                No staff found matching "{staffSearch}"
+              </div>
+            )}
           </div>
         </SortableContext>
       </DndContext>

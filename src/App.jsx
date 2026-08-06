@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import { X as XIcon } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { X as XIcon, Search, AlertTriangle } from 'lucide-react';
 import {
   DndContext,
   DragOverlay,
@@ -26,6 +27,39 @@ import UnassignedStaff from './components/UnassignedStaff.jsx';
 import ConflictBanner from './components/ConflictBanner.jsx';
 import MobileStaffView from './components/MobileStaffView.jsx';
 import OnCallRotationView from './components/OnCallRotationView.jsx';
+
+function TriageSearchDropdown({ suggestions, activeIdx, anchorRef, onPick, onHover }) {
+  const [rect, setRect] = useState(null);
+  useEffect(() => {
+    function update() {
+      if (anchorRef.current) setRect(anchorRef.current.getBoundingClientRect());
+    }
+    update();
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, true);
+    return () => { window.removeEventListener('resize', update); window.removeEventListener('scroll', update, true); };
+  }, [anchorRef]);
+  if (!rect) return null;
+  return (
+    <div style={{
+      position: 'fixed', top: rect.bottom + 4, left: rect.left, width: rect.width,
+      zIndex: 9999, background: 'var(--bg-elevated)', border: '0.5px solid var(--border-strong)',
+      borderRadius: 'var(--radius)', overflow: 'hidden', boxShadow: '0 4px 16px rgba(0,0,0,0.18)',
+    }}>
+      {suggestions.map((p, i) => (
+        <button
+          key={p.id}
+          className={`search-suggestion${i === activeIdx ? ' search-suggestion--active' : ''}`}
+          onMouseDown={e => { e.preventDefault(); onPick(p.id); }}
+          onMouseEnter={() => onHover(i)}
+        >
+          <div className="dot" style={{ background: p.color }} />
+          {p.name}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 function SavedToast() {
   const { saveStatus, isAdmin } = useApp();
@@ -69,7 +103,7 @@ function BoardTabBar({ boardTab, setBoardTab }) {
         className={`board-tab-btn${boardTab === 'triage' ? ' active' : ''}`}
         onClick={() => setBoardTab('triage')}
       >
-        Triage
+        Non Clinical
       </button>
     </div>
   );
@@ -140,6 +174,7 @@ function AppContent() {
   const [boardTab, setBoardTab] = useState('clinics');
   const [setupSection, setSetupSection] = useState('staff');
   const [showOnCallRotation, setShowOnCallRotation] = useState(false);
+  const [showAbsences, setShowAbsences] = useState(false);
 
   // Guard: staff view must never land on Setup. Belt-and-suspenders for the
   // manager-pill exit fix; also catches deep-links / stale state.
@@ -149,6 +184,8 @@ function AppContent() {
   const [selectedPersonId, setSelectedPersonId] = useState(null);
   const [configClinicId, setConfigClinicId] = useState(null);
   const [search, setSearch] = useState('');
+  const [triageSearchActiveIdx, setTriageSearchActiveIdx] = useState(-1);
+  const triageSearchWrapRef = useRef(null);
   const [activeDragId, setActiveDragId] = useState(null);
   const [blockMsg, setBlockMsg] = useState('');
 
@@ -237,11 +274,11 @@ function AppContent() {
   return (
     <DndContext sensors={sensors} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
       <div className="app">
-        <TopBar activeTab={activeTab} setActiveTab={setActiveTab} setupSection={setupSection} setSetupSection={setSetupSection} />
+        <TopBar activeTab={activeTab} setActiveTab={setActiveTab} setupSection={setupSection} setSetupSection={setSetupSection} showAbsences={showAbsences} setShowAbsences={setShowAbsences} />
         <div className="main">
           {activeTab === 'schedule' ? (
             <div className="admin-layout">
-              {isAdmin && <Sidebar onPersonClick={openPerson} />}
+              {isAdmin && <Sidebar onPersonClick={openPerson} boardTab={boardTab} />}
               <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
                 {isAdmin && <ConflictBanner />}
                 {(!isAdmin && isMobile) ? (
@@ -264,11 +301,68 @@ function AppContent() {
                         }
                       />
                     ) : (
-                      <TriageBoard />
+                      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minHeight: 0 }}>
+                        {(() => {
+                          const triagePeople = (data?.people ?? []).filter(p => p.staffType === 'triage');
+                          const triageSuggestions = search.trim()
+                            ? triagePeople.filter(p => p.name.toLowerCase().includes(search.toLowerCase()))
+                            : [];
+                          return (
+                            <div className="board-search">
+                              <div className="search-wrap" ref={triageSearchWrapRef}>
+                                <span className="search-icon"><Search size={15} /></span>
+                                <input
+                                  className="search-input"
+                                  type="search"
+                                  placeholder="Search Staff…"
+                                  value={search}
+                                  onChange={e => { setSearch(e.target.value); setTriageSearchActiveIdx(-1); }}
+                                  onKeyDown={e => {
+                                    if (triageSuggestions.length === 0) return;
+                                    if (e.key === 'ArrowDown') { e.preventDefault(); setTriageSearchActiveIdx(i => Math.min(i + 1, triageSuggestions.length - 1)); }
+                                    else if (e.key === 'ArrowUp') { e.preventDefault(); setTriageSearchActiveIdx(i => Math.max(i - 1, 0)); }
+                                    else if (e.key === 'Enter') { if (triageSearchActiveIdx >= 0) { openPerson(triageSuggestions[triageSearchActiveIdx].id); setSearch(''); } }
+                                    else if (e.key === 'Escape') { setSearch(''); }
+                                  }}
+                                />
+                                {triageSuggestions.length > 0 && createPortal(
+                                  <TriageSearchDropdown
+                                    suggestions={triageSuggestions}
+                                    activeIdx={triageSearchActiveIdx}
+                                    anchorRef={triageSearchWrapRef}
+                                    onPick={id => { openPerson(id); setSearch(''); }}
+                                    onHover={setTriageSearchActiveIdx}
+                                  />,
+                                  document.body
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })()}
+                        {!isAdmin && (
+                          <div className="staff-notice-bar">
+                            <div className="staff-notice-text">
+                              <AlertTriangle size={13} />
+                              <span>The schedule is subject to change with short notice. It is your responsibility to review your schedule daily.</span>
+                            </div>
+                          </div>
+                        )}
+                        {(!isAdmin && boardClinics === null) ? (
+                          <div style={{
+                            display: 'flex', alignItems: 'center', justifyContent: 'center',
+                            height: 260, color: 'var(--text-muted)', fontSize: 14, flexDirection: 'column', gap: 8,
+                          }}>
+                            <span style={{ fontSize: 18, opacity: 0.4 }}>📋</span>
+                            Schedule not yet posted for this week.
+                          </div>
+                        ) : (
+                          <TriageBoard searchQuery={search} onPersonClick={openPerson} />
+                        )}
+                      </div>
                     )}
                   </div>
                 )}
-                {isAdmin && boardTab === 'clinics' && <HoursBar />}
+                {isAdmin && <HoursBar boardTab={boardTab} />}
               </div>
             </div>
           ) : (
@@ -285,7 +379,10 @@ function AppContent() {
         )}
 
         {showOnCallRotation && (
-          <OnCallRotationView onClose={() => setShowOnCallRotation(false)} />
+          <OnCallRotationView
+            onClose={() => setShowOnCallRotation(false)}
+            onOpenCalendar={() => { setShowOnCallRotation(false); setShowAbsences(true); }}
+          />
         )}
 
         {isAdmin && configClinicId && (
