@@ -102,19 +102,19 @@ function RoleChip({ name, color, highlight, onRemove, onPersonClick, person, day
   return (
     <>
       <div
-        className="triage-chip"
-        style={{
-          background: highlight ? 'rgba(245,158,11,0.15)' : color ? `${color}22` : 'var(--bg-hover)',
-          borderColor: highlight ? '#f59e0b' : color ?? 'var(--border)',
-          cursor: onPersonClick ? 'pointer' : 'default',
-        }}
+        className={['person-chip', highlight ? 'highlighted' : ''].filter(Boolean).join(' ')}
         onClick={onPersonClick ? (e) => { e.stopPropagation(); onPersonClick(); } : undefined}
+        style={{ cursor: onPersonClick ? 'pointer' : 'default' }}
       >
-        <div className="triage-chip-dot" style={{ background: color ?? 'var(--text-muted)' }} />
-        <span className="triage-chip-name">{name}</span>
+        <div className="dot" style={{ background: color ?? 'var(--text-muted)' }} />
+        {name}
         {hasAccommodationConflict && <AlertTriangle size={10} style={{ color: 'var(--amber)', flexShrink: 0, marginLeft: 2 }} />}
         {onRemove && (
-          <button className="triage-chip-remove" onClick={(e) => { e.stopPropagation(); onRemove(); }} title="Remove">×</button>
+          <button
+            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', fontSize: 14, lineHeight: 1, padding: '0 0 0 2px', display: 'flex', alignItems: 'center', flexShrink: 0 }}
+            onClick={(e) => { e.stopPropagation(); onRemove(); }}
+            title="Remove"
+          >×</button>
         )}
       </div>
 
@@ -232,7 +232,7 @@ function TriageRoleRow({ role, names, day, triagePeople, isAdmin, myName, search
             );
           })}
           {names.length === 0 && isAdmin && (
-            <div className="triage-cell-placeholder">+</div>
+            <div className="slot-empty">{role.label}</div>
           )}
         </div>
       </div>
@@ -283,23 +283,23 @@ function LunchMultiRow({ label, names, day, triagePeople, isAdmin, onUpdate, onP
             return (
               <div
                 key={name}
-                className="triage-chip"
-                style={{
-                  background: p?.color ? `${p.color}22` : 'var(--bg-hover)',
-                  borderColor: p?.color ?? 'var(--border)',
-                  cursor: onPersonClick && p ? 'pointer' : 'default',
-                }}
+                className="person-chip"
                 onClick={onPersonClick && p ? (e) => { e.stopPropagation(); onPersonClick(p.id); } : undefined}
+                style={{ cursor: onPersonClick && p ? 'pointer' : 'default' }}
               >
-                <div className="triage-chip-dot" style={{ background: p?.color ?? 'var(--text-muted)' }} />
-                <span className="triage-chip-name">{name}</span>
+                <div className="dot" style={{ background: p?.color ?? 'var(--text-muted)' }} />
+                {name}
                 {isAdmin && (
-                  <button className="triage-chip-remove" onClick={(e) => { e.stopPropagation(); handleRemove(name); }} title="Remove">×</button>
+                  <button
+                    style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', fontSize: 14, lineHeight: 1, padding: '0 0 0 2px', display: 'flex', alignItems: 'center', flexShrink: 0 }}
+                    onClick={(e) => { e.stopPropagation(); handleRemove(name); }}
+                    title="Remove"
+                  >×</button>
                 )}
               </div>
             );
           })}
-          {names.length === 0 && isAdmin && <div className="triage-cell-placeholder">+</div>}
+          {names.length === 0 && isAdmin && <div className="slot-empty">{label}</div>}
         </div>
       </div>
       {open && isAdmin && (
