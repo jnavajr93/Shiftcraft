@@ -2638,7 +2638,10 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
   const dragRangeRef    = useRef(null);
   const dragConfirmedRef = useRef(false);
   const suppressClickRef = useRef(false);
-  const wheelCooldownRef = useRef(false);
+  const wheelCooldownRef = useRef(false); // kept for legacy — no longer used
+  const wheelAccRef     = useRef(0);       // accumulated deltaY toward next month
+  const wheelResetRef   = useRef(null);    // timeout to reset accumulator when scrolling stops
+  const [scrollDraft, setScrollDraft] = useState(0); // visual translateY offset (px) during scroll
   const [onCallPopover, setOnCallPopover] = useState(null); // { weekStr, rect }
   const [docOncallModal, setDocOncallModal] = useState(null); // null | { entry } — entry has id when editing
 
@@ -2972,15 +2975,34 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
     setViewMonth(now.getUTCMonth());
   };
 
-  // Desktop wheel — one scroll step = one month
+  // Desktop wheel — smooth accumulator: small scrolls give live visual feedback;
+  // a full month advances only after ~200px of accumulated delta.
+  const WHEEL_THRESHOLD = 200;
   const handleCalendarWheel = (e) => {
     if (view !== 'calendar') return;
-    if (slideAnim || wheelCooldownRef.current) return;
-    if (Math.abs(e.deltaY) < 20) return;
-    wheelCooldownRef.current = true;
-    setTimeout(() => { wheelCooldownRef.current = false; }, 420);
-    if (e.deltaY > 0) nextMonth();
-    else prevMonth();
+    if (slideAnim) return;
+
+    wheelAccRef.current += e.deltaY;
+    // Show a damped translateY so the content "follows" the scroll
+    const clamped = Math.max(-60, Math.min(60, wheelAccRef.current / 4));
+    setScrollDraft(clamped);
+
+    // Reset accumulator + visual offset if wheel pauses for 120 ms
+    clearTimeout(wheelResetRef.current);
+    wheelResetRef.current = setTimeout(() => {
+      wheelAccRef.current = 0;
+      setScrollDraft(0);
+    }, 120);
+
+    // Commit month change once threshold is crossed
+    if (Math.abs(wheelAccRef.current) >= WHEEL_THRESHOLD) {
+      const dir = wheelAccRef.current > 0;
+      wheelAccRef.current = 0;
+      setScrollDraft(0);
+      clearTimeout(wheelResetRef.current);
+      if (dir) nextMonth();
+      else prevMonth();
+    }
   };
 
   // Mobile touch — live drag then commit or spring back
@@ -3005,7 +3027,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
       currentGridRef.current.style.transform = '';
       currentGridRef.current.style.transition = '';
     }
-    if (Math.abs(deltaY) > 60) {
+    if (Math.abs(deltaY) > 40) {
       if (deltaY < 0) nextMonth();
       else prevMonth();
     }
@@ -3095,6 +3117,10 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
         const p = personByKey.get(args[0]?.person_name);
         addLog({ action: 'Absence added', personName: p?.name ?? '?', day: '',
           detail: `${labelOf(args[0]?.type)} ${formatRange(args[0]?.start_date, args[0]?.end_date)}` });
+        // Ensure the newly added type's category is visible so the bar immediately appears,
+        // even if the user had previously toggled that legend category off.
+        const catKey = canonicalType(args[0]?.type);
+        if (catKey) setActiveCategories(prev => prev.has(catKey) ? prev : new Set([...prev, catKey]));
       }
     }
     if (!result.error) setModal(null);
@@ -3352,10 +3378,11 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
                 onTouchMove={handleGridTouchMove}
                 onTouchEnd={handleGridTouchEnd}
               >
-                {/* Current month — slides out */}
+                {/* Current month — slides out; also receives live scroll-draft translateY */}
                 <div
                   ref={currentGridRef}
                   className={`absence-grid${slideAnim ? ` absence-grid--slide-out-${slideAnim.direction}` : ''}`}
+                  style={!slideAnim && scrollDraft !== 0 ? { transform: `translateY(${-scrollDraft}px)`, transition: 'none' } : undefined}
                 >
                   {grid.map((week, wi) => (
                     <WeekRow
