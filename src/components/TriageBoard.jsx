@@ -51,7 +51,7 @@ const LUNCH_ROWS = [
 // ─── Admin (Non-Clinical) roles ────────────────
 const ADMIN_ROLES = [
   { key: 'surgeryScheduling', label: 'Surgery Scheduling', multi: true },
-  { key: 'supportFloat',      label: 'Support / Float',    multi: true },
+  { key: 'admin',             label: 'Admin',              multi: true },
 ];
 
 const EMPTY_DAY = () => ({
@@ -61,7 +61,7 @@ const EMPTY_DAY = () => ({
 
 const EMPTY_ADMIN_DAY = () => ({
   surgeryScheduling: [],
-  supportFloat: [],
+  admin: [],
 });
 
 function buildEmpty() {
@@ -373,7 +373,18 @@ function TriageCard({ day, dayBoard, triagePeople, isAdmin, shiftOverrides, onSa
 }
 
 // ─── Admin day card ────────────────────────────
-function AdminCard({ day, dayBoard, adminPeople, isAdmin, onPersonClick, myName, searchQuery, allPeople, clinics, onUpdate }) {
+function AdminCard({ day, dayBoard, adminPeople, isAdmin, onPersonClick, myName, searchQuery, allPeople, clinics, onUpdate, adminShiftOverrides, onSaveAdminShift }) {
+  // First role each person appears in → show shift time only once per person
+  const firstRoleForPerson = useMemo(() => {
+    const map = new Map();
+    for (const role of ADMIN_ROLES) {
+      for (const name of (dayBoard[role.key] ?? [])) {
+        if (!map.has(name)) map.set(name, role.key);
+      }
+    }
+    return map;
+  }, [dayBoard]);
+
   return (
     <div className="clinic-card">
       <div className="clinic-card-header">
@@ -394,12 +405,12 @@ function AdminCard({ day, dayBoard, adminPeople, isAdmin, onPersonClick, myName,
           searchQuery={searchQuery}
           onUpdate={(names) => onUpdate(day, role.key, names)}
           onPersonClick={onPersonClick}
-          shiftOverrides={{}}
-          onSaveShift={() => {}}
+          shiftOverrides={adminShiftOverrides}
+          onSaveShift={onSaveAdminShift}
           allPeople={allPeople}
           clinics={clinics}
-          firstRoleForPerson={null}
-          showShift={false}
+          firstRoleForPerson={firstRoleForPerson}
+          showShift={true}
         />
       ))}
     </div>
@@ -428,6 +439,7 @@ export default function TriageBoard({ myName, searchQuery, onPersonClick, mobile
     for (const d of DAYS) out[d] = normalizeAdminDay(rawAdminSchedule[d]);
     return out;
   }, [rawAdminSchedule]);
+  const adminShiftOverrides = rawBoard._adminShifts ?? {};
 
   const handleUpdate = useCallback(async (day, roleKey, names) => {
     await saveTriageWeek({
@@ -445,6 +457,22 @@ export default function TriageBoard({ myName, searchQuery, onPersonClick, mobile
       },
     });
   }, [rawBoard, rawAdminSchedule, saveTriageWeek]);
+
+  const handleSaveAdminShift = useCallback(async (personName, day, start, end) => {
+    const clearing = start == null && end == null;
+    const next = {
+      ...rawBoard,
+      _adminShifts: {
+        ...adminShiftOverrides,
+        [personName]: {
+          ...(adminShiftOverrides[personName] ?? {}),
+          [day]: clearing ? undefined : { start, end },
+        },
+      },
+    };
+    if (clearing) delete next._adminShifts[personName][day];
+    await saveTriageWeek(next);
+  }, [rawBoard, adminShiftOverrides, saveTriageWeek]);
 
   const handleSaveShift = useCallback(async (personName, day, start, end) => {
     const clearing = start == null && end == null;
@@ -496,6 +524,8 @@ export default function TriageBoard({ myName, searchQuery, onPersonClick, mobile
               allPeople={data?.people ?? []}
               clinics={data?.clinics ?? []}
               onUpdate={handleAdminUpdate}
+              adminShiftOverrides={adminShiftOverrides}
+              onSaveAdminShift={handleSaveAdminShift}
             />
           </>
         )}
