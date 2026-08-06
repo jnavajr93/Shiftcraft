@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo, useLayoutEffect } from 'react';
 import { ChevronLeft, ChevronRight, X, Clock, Plus, Trash2, AlertCircle, History, Building2, PhoneCall, UserCheck, Users, ArrowUpRight, Eye, EyeOff } from 'lucide-react';
 import { useApp, mondayOfWeek, isoWeek } from '../context/AppContext.jsx';
 import { minutesToTime, minutesToTimeInput, timeInputToMinutes } from '../data/seed.js';
@@ -2638,10 +2638,10 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
   const dragRangeRef    = useRef(null);
   const dragConfirmedRef = useRef(false);
   const suppressClickRef = useRef(false);
-  const wheelCooldownRef = useRef(false); // kept for legacy — no longer used
-  const wheelAccRef     = useRef(0);       // accumulated deltaY toward next month
-  const wheelResetRef   = useRef(null);    // timeout to reset accumulator when scrolling stops
-  const [scrollDraft, setScrollDraft] = useState(0); // visual translateY offset (px) during scroll
+  const scrollerRef     = useRef(null);    // 3-panel native scroll container
+  const prevPanelRef    = useRef(null);    // prev-month panel element
+  const currPanelRef    = useRef(null);    // current-month panel element
+  const isSettlingRef   = useRef(false);   // true while we programmatically reset scrollTop
   const [onCallPopover, setOnCallPopover] = useState(null); // { weekStr, rect }
   const [docOncallModal, setDocOncallModal] = useState(null); // null | { entry } — entry has id when editing
 
@@ -2936,105 +2936,69 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
 
   const grid = buildGrid(viewYear, viewMonth);
 
-  // ── Animated month navigation ─────────────────────────────────────────────
-  // slideAnim: null when idle, or { direction:'next'|'prev', nextYear, nextMonth }
-  const [slideAnim, setSlideAnim] = useState(null);
-  const slideTimerRef = useRef(null);
-  // Touch tracking for mobile swipe
-  const touchRef = useRef(null); // { startY, lastDeltaY }
-  const currentGridRef = useRef(null);
+  // ── 3-panel seamless scroll navigation ───────────────────────────────────
+  // Prev / current / next month grids stacked vertically in a native overflow
+  // scroll container. The browser handles all pixel-perfect scrolling; we only
+  // advance the month pointer when the scroll position crosses a panel boundary.
 
-  const commitSlide = useCallback((direction, toYear, toMonth) => {
-    if (slideAnim) return;
-    setSlideAnim({ direction, nextYear: toYear, nextMonth: toMonth });
-    clearTimeout(slideTimerRef.current);
-    slideTimerRef.current = setTimeout(() => {
-      setViewYear(toYear);
-      setViewMonth(toMonth);
-      setSlideAnim(null);
-    }, 360);
-  }, [slideAnim]);
+  const prevYearNum  = viewMonth === 0  ? viewYear - 1 : viewYear;
+  const prevMonthNum = viewMonth === 0  ? 11 : viewMonth - 1;
+  const nextYearNum  = viewMonth === 11 ? viewYear + 1 : viewYear;
+  const nextMonthNum = viewMonth === 11 ? 0  : viewMonth + 1;
+
+  const prevGrid = useMemo(() => buildGrid(prevYearNum,  prevMonthNum),  [prevYearNum,  prevMonthNum]);
+  const nextGrid = useMemo(() => buildGrid(nextYearNum,  nextMonthNum),  [nextYearNum,  nextMonthNum]);
 
   const prevMonth = useCallback(() => {
-    const nm = viewMonth === 0 ? 11 : viewMonth - 1;
-    const ny = viewMonth === 0 ? viewYear - 1 : viewYear;
-    commitSlide('prev', ny, nm);
-  }, [viewYear, viewMonth, commitSlide]);
+    setViewYear(prevYearNum);
+    setViewMonth(prevMonthNum);
+  }, [prevYearNum, prevMonthNum]);
 
   const nextMonth = useCallback(() => {
-    const nm = viewMonth === 11 ? 0 : viewMonth + 1;
-    const ny = viewMonth === 11 ? viewYear + 1 : viewYear;
-    commitSlide('next', ny, nm);
-  }, [viewYear, viewMonth, commitSlide]);
+    setViewYear(nextYearNum);
+    setViewMonth(nextMonthNum);
+  }, [nextYearNum, nextMonthNum]);
 
   const goToday = () => {
-    clearTimeout(slideTimerRef.current);
-    setSlideAnim(null);
     const now = new Date();
     setViewYear(now.getUTCFullYear());
     setViewMonth(now.getUTCMonth());
   };
 
-  // Desktop wheel — smooth accumulator: small scrolls give live visual feedback;
-  // a full month advances only after ~200px of accumulated delta.
-  const WHEEL_THRESHOLD = 200;
-  const handleCalendarWheel = (e) => {
-    if (view !== 'calendar') return;
-    if (slideAnim) return;
+  // After the month pointer changes, reset the scroller so the current panel
+  // is visible at the top (prev panel is hidden above the scroll viewport).
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    const prev     = prevPanelRef.current;
+    if (!scroller || !prev) return;
+    isSettlingRef.current = true;
+    // Position scroll so the current panel's top edge is exactly at the viewport top
+    scroller.scrollTop = prev.offsetHeight;
+    // Re-enable onScroll after the browser has processed the position reset
+    requestAnimationFrame(() => { isSettlingRef.current = false; });
+  }, [viewYear, viewMonth]);
 
-    wheelAccRef.current += e.deltaY;
-    // Show a damped translateY so the content "follows" the scroll
-    const clamped = Math.max(-60, Math.min(60, wheelAccRef.current / 4));
-    setScrollDraft(clamped);
+  // Boundary detection: advance month pointer only when the scroll position
+  // crosses the edge of the prev or current panel.
+  const handleScroll = useCallback(() => {
+    if (isSettlingRef.current) return;
+    const scroller = scrollerRef.current;
+    const prev     = prevPanelRef.current;
+    const curr     = currPanelRef.current;
+    if (!scroller || !prev || !curr) return;
 
-    // Reset accumulator + visual offset if wheel pauses for 120 ms
-    clearTimeout(wheelResetRef.current);
-    wheelResetRef.current = setTimeout(() => {
-      wheelAccRef.current = 0;
-      setScrollDraft(0);
-    }, 120);
+    const { scrollTop, clientHeight, scrollHeight } = scroller;
 
-    // Commit month change once threshold is crossed
-    if (Math.abs(wheelAccRef.current) >= WHEEL_THRESHOLD) {
-      const dir = wheelAccRef.current > 0;
-      wheelAccRef.current = 0;
-      setScrollDraft(0);
-      clearTimeout(wheelResetRef.current);
-      if (dir) nextMonth();
-      else prevMonth();
+    if (scrollTop <= 0) {
+      // Scrolled up past the top of the prev panel → go to previous month
+      isSettlingRef.current = true; // block re-entry until useLayoutEffect re-positions
+      prevMonth();
+    } else if (scrollTop + clientHeight >= scrollHeight - 1) {
+      // Scrolled down past the bottom of the next panel → go to next month
+      isSettlingRef.current = true; // block re-entry until useLayoutEffect re-positions
+      nextMonth();
     }
-  };
-
-  // Mobile touch — live drag then commit or spring back
-  const handleGridTouchStart = (e) => {
-    if (slideAnim) return;
-    touchRef.current = { startY: e.touches[0].clientY, lastDeltaY: 0 };
-  };
-  const handleGridTouchMove = (e) => {
-    if (!touchRef.current || slideAnim) return;
-    const deltaY = e.touches[0].clientY - touchRef.current.startY;
-    touchRef.current.lastDeltaY = deltaY;
-    if (currentGridRef.current) {
-      currentGridRef.current.style.transform = `translateY(${deltaY * 0.4}px)`;
-      currentGridRef.current.style.transition = 'none';
-    }
-  };
-  const handleGridTouchEnd = () => {
-    if (!touchRef.current) return;
-    const deltaY = touchRef.current.lastDeltaY;
-    touchRef.current = null;
-    if (currentGridRef.current) {
-      currentGridRef.current.style.transform = '';
-      currentGridRef.current.style.transition = '';
-    }
-    if (Math.abs(deltaY) > 40) {
-      if (deltaY < 0) nextMonth();
-      else prevMonth();
-    }
-  };
-
-  // Grid for the incoming month (only built during animation)
-  const incomingGrid = slideAnim ? buildGrid(slideAnim.nextYear, slideAnim.nextMonth) : null;
+  }, [prevMonth, nextMonth]);
 
   // Single-click: open day panel anchored near the cell
   const handleDayClick = useCallback((ds, rect) => {
@@ -3365,25 +3329,52 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
 
         {/* ── Body ── */}
         {view === 'calendar' ? (
-          <div className="absence-body" onWheel={handleCalendarWheel}>
+          <div className="absence-body">
             <div className="absence-cal-section">
               <div className="absence-dow-row">
                 {DOW.map(d => <div key={d} className="absence-dow-cell">{d}</div>)}
               </div>
               <Legend activeCategories={activeCategories} onToggle={toggleCategory} researchTableReady={researchTableReady} oncallConfigured={!!(effectiveOncallSettings?.rotation?.length && effectiveOncallSettings?.anchorWeek)} doctorOncallConfigured={doctorOncall.length > 0} isAdmin={isAdmin} onAddDoctorOncall={() => setDocOncallModal({ entry: null })} />
-              {/* Clipping container — two grids animate in/out here */}
-              <div
-                className="absence-grid-slider"
-                onTouchStart={handleGridTouchStart}
-                onTouchMove={handleGridTouchMove}
-                onTouchEnd={handleGridTouchEnd}
-              >
-                {/* Current month — slides out; also receives live scroll-draft translateY */}
-                <div
-                  ref={currentGridRef}
-                  className={`absence-grid${slideAnim ? ` absence-grid--slide-out-${slideAnim.direction}` : ''}`}
-                  style={!slideAnim && scrollDraft !== 0 ? { transform: `translateY(${-scrollDraft}px)`, transition: 'none' } : undefined}
-                >
+              {/* 3-panel native scroll container — prev / current / next month */}
+              <div ref={scrollerRef} className="absence-grid-scroller" onScroll={handleScroll}>
+                {/* Prev month panel */}
+                <div ref={prevPanelRef} className="absence-grid">
+                  {prevGrid.map((week, wi) => (
+                    <WeekRow
+                      key={wi}
+                      week={week}
+                      viewMonth={prevMonthNum}
+                      absences={absences}
+                      closures={allClosures}
+                      personByKey={personByKey}
+                      todayStr={todayStr}
+                      onDayClick={handleDayClick}
+                      onDayDoubleClick={handleDayDoubleClick}
+                      onAbsenceClick={isAdmin ? handleAbsenceClick : undefined}
+                      activeCategories={activeCategories}
+                      currentWeekDates={currentWeekDates}
+                      dayPanelDate={null}
+                      oncallSettings={effectiveOncallSettings}
+                      oncallOverrides={oncallOverrides}
+                      techDateOverrides={oncall?.techDateOverrides ?? []}
+                      people={people}
+                      isAdmin={isAdmin}
+                      onOncallChipClick={handleOncallChipClick}
+                      eligiblePool={eligiblePool}
+                      dragRange={null}
+                      onCellMouseDown={undefined}
+                      onCellMouseEnter={undefined}
+                      suppressClickRef={suppressClickRef}
+                      researchAssignments={researchAssignments}
+                      onResearchClick={undefined}
+                      showOncallPanel={showOncallPanel}
+                      doctorOncall={doctorOncall}
+                      onDoctorOncallBarClick={undefined}
+                    />
+                  ))}
+                </div>
+                {/* Current month panel */}
+                <div ref={currPanelRef} className="absence-grid">
                   {grid.map((week, wi) => (
                     <WeekRow
                       key={wi}
@@ -3418,44 +3409,42 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
                     />
                   ))}
                 </div>
-                {/* Incoming month — slides in */}
-                {slideAnim && incomingGrid && (
-                  <div className={`absence-grid absence-grid--incoming absence-grid--slide-in-${slideAnim.direction}`}>
-                    {incomingGrid.map((week, wi) => (
-                      <WeekRow
-                        key={wi}
-                        week={week}
-                        viewMonth={slideAnim.nextMonth}
-                        absences={absences}
-                        closures={allClosures}
-                        personByKey={personByKey}
-                        todayStr={todayStr}
-                        onDayClick={handleDayClick}
-                        onDayDoubleClick={handleDayDoubleClick}
-                        onAbsenceClick={isAdmin ? handleAbsenceClick : undefined}
-                        activeCategories={activeCategories}
-                        currentWeekDates={currentWeekDates}
-                        dayPanelDate={null}
-                        oncallSettings={effectiveOncallSettings}
-                        oncallOverrides={oncallOverrides}
-                        techDateOverrides={oncall?.techDateOverrides ?? []}
-                        people={people}
-                        isAdmin={isAdmin}
-                        onOncallChipClick={handleOncallChipClick}
-                        eligiblePool={eligiblePool}
-                        dragRange={null}
-                        onCellMouseDown={undefined}
-                        onCellMouseEnter={undefined}
-                        suppressClickRef={suppressClickRef}
-                        researchAssignments={researchAssignments}
-                        onResearchClick={undefined}
-                        showOncallPanel={showOncallPanel}
-                        doctorOncall={doctorOncall}
-                        onDoctorOncallBarClick={undefined}
-                      />
-                    ))}
-                  </div>
-                )}
+                {/* Next month panel */}
+                <div className="absence-grid">
+                  {nextGrid.map((week, wi) => (
+                    <WeekRow
+                      key={wi}
+                      week={week}
+                      viewMonth={nextMonthNum}
+                      absences={absences}
+                      closures={allClosures}
+                      personByKey={personByKey}
+                      todayStr={todayStr}
+                      onDayClick={handleDayClick}
+                      onDayDoubleClick={handleDayDoubleClick}
+                      onAbsenceClick={isAdmin ? handleAbsenceClick : undefined}
+                      activeCategories={activeCategories}
+                      currentWeekDates={currentWeekDates}
+                      dayPanelDate={null}
+                      oncallSettings={effectiveOncallSettings}
+                      oncallOverrides={oncallOverrides}
+                      techDateOverrides={oncall?.techDateOverrides ?? []}
+                      people={people}
+                      isAdmin={isAdmin}
+                      onOncallChipClick={handleOncallChipClick}
+                      eligiblePool={eligiblePool}
+                      dragRange={null}
+                      onCellMouseDown={undefined}
+                      onCellMouseEnter={undefined}
+                      suppressClickRef={suppressClickRef}
+                      researchAssignments={researchAssignments}
+                      onResearchClick={undefined}
+                      showOncallPanel={showOncallPanel}
+                      doctorOncall={doctorOncall}
+                      onDoctorOncallBarClick={undefined}
+                    />
+                  ))}
+                </div>
               </div>
             </div>
             <UpcomingPanel
