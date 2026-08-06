@@ -4,7 +4,7 @@ import { useApp, mondayOfWeek, isoWeek } from '../context/AppContext.jsx';
 import { minutesToTime, minutesToTimeInput, timeInputToMinutes } from '../data/seed.js';
 import { getFederalHolidays } from '../utils/federalHolidays.js';
 import { CLOSURE_LOCATIONS, buildClosureMap } from '../utils/holidayClosures.js';
-import { getOnCallPerson, getOnCallForWeek, getBlockPosition, addWeeks, formatBlockRange } from '../utils/oncall.js';
+import { getOnCallPerson, getOnCallForDate, getOnCallForWeek, getBlockPosition, addWeeks, formatBlockRange, dateStrToIsoWeek } from '../utils/oncall.js';
 import OnCallManager from './OnCallManager.jsx';
 import { TimeRangePicker, ACCOMMODATION_START_PRESETS, ACCOMMODATION_END_PRESETS } from './TimeRangePicker.jsx';
 
@@ -85,6 +85,23 @@ const ONCALL_COLOR = '#f59e0b';
 // Doctor on-call rotation bars — teal, distinct from holiday sky blue, tech on-call amber,
 // and the DoctorOnCall absence type indigo. Must not clash with #38bdf8 (holiday) or #6366f1.
 const DOCTOR_ONCALL_COLOR = '#0891b2';
+
+// Date helpers for Monday/Sunday snapping (used by override modal)
+function addOffsetDays(dateStr, days) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d) + days * 86400000);
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth()+1).padStart(2,'0')}-${String(dt.getUTCDate()).padStart(2,'0')}`;
+}
+function snapToMonday(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay() || 7;
+  return addOffsetDays(dateStr, 1 - dow);
+}
+function snapToSunday(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay() || 7;
+  return addOffsetDays(dateStr, 7 - dow);
+}
 
 // Research assignments shown in purple (freed by Partial Day merge)
 const RESEARCH_COLOR = '#8b5cf6';
@@ -1131,7 +1148,7 @@ function CalBarTooltip({ tip }) {
 
 // ─── Week row with spanning bars ──────────────────────────────────────────────
 
-function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, onDayClick, onDayDoubleClick, onAbsenceClick, activeCategories, currentWeekDates, dayPanelDate, oncallSettings, oncallOverrides, techDateOverrides, people, isAdmin, onOncallChipClick, eligiblePool, dragRange, onCellMouseDown, onCellMouseEnter, suppressClickRef, researchAssignments, onResearchClick, showOncallPanel, doctorOncall, onDoctorOncallBarClick }) {
+function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, onDayClick, onDayDoubleClick, onAbsenceClick, activeCategories, currentWeekDates, dayPanelDate, oncallSettings, oncallOverrides, techDateOverrides, people, isAdmin, onTechBarClick, eligiblePool, dragRange, onCellMouseDown, onCellMouseEnter, suppressClickRef, researchAssignments, onResearchClick, showOncallPanel, doctorOncall, onDoctorOncallBarClick }) {
   const weekStart = toDateStr(week[0]);
   const weekEnd   = toDateStr(week[6]);
   const clickTimerRef = useRef(null);
@@ -1149,13 +1166,38 @@ function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, o
   // On-call: use Monday (index 1 in Sun–Sat row) to determine ISO week
   const rowMonday = week[1];
   const rowWeekStr = rowMonday ? isoWeekUTC(rowMonday) : null;
-  // Show on-call bar when the OnCall legend category is active (independent of panel state)
+
+  const weekMonStr = toDateStr(week[1]); // Monday of this calendar row
   const showOnCallBar = activeCategories.has('OnCall') && !!(oncallSettings?.rotation?.length) && !!(oncallSettings?.anchorWeek);
+
+  // Per-day on-call computation — handles both date-range overrides and week overrides
+  const techOnCallByDay = (showOnCallBar && oncallSettings)
+    ? week.map(day => getOnCallForDate(toDateStr(day), oncallSettings, oncallOverrides ?? [], techDateOverrides ?? []))
+    : null;
+
+  // Group consecutive same-person days into segments for bar rendering
+  const techOnCallSegments = (() => {
+    if (!techOnCallByDay) return [];
+    const segs = [];
+    let segStart = null;
+    let segResult = null;
+    for (let i = 0; i <= 7; i++) {
+      const curr = techOnCallByDay[i]; // undefined at i=7 (loop end sentinel)
+      const isSame = curr && segResult && curr.person === segResult.person && curr.isOverride === segResult.isOverride;
+      if (!isSame) {
+        if (segResult !== null && segStart !== null) segs.push({ startCol: segStart, endCol: i - 1, result: segResult });
+        segStart = curr ? i : null;
+        segResult = curr ?? null;
+      }
+    }
+    return segs;
+  })();
+  const hasOnCallBar = techOnCallSegments.length > 0;
+
+  // Block-start detection: show a tag only when the on-call person changes from the previous week.
   const onCallResult = ((showOncallPanel || showOnCallBar) && oncallSettings && rowWeekStr)
     ? getOnCallForWeek(rowWeekStr, oncallSettings, oncallOverrides ?? [])
     : null;
-  // Block-start detection: show a tag only when the on-call person changes from the previous week.
-  // This fires at every 4-week block boundary AND whenever an override changes who holds a week.
   const prevWeekStr = rowWeekStr ? addWeeks(rowWeekStr, -1) : null;
   const prevOnCallResult = ((showOncallPanel || showOnCallBar) && oncallSettings && prevWeekStr)
     ? getOnCallForWeek(prevWeekStr, oncallSettings, oncallOverrides ?? [])
@@ -1164,9 +1206,6 @@ function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, o
     onCallResult.person !== prevOnCallResult?.person &&
     (showOncallPanel || showOnCallBar));
   const onCallNameKey = isBlockStart ? onCallResult?.person?.trim()?.toLowerCase() : null;
-  const personColor = onCallNameKey
-    ? (people ?? []).find(p => p.name.trim().toLowerCase() === onCallNameKey)?.color ?? ONCALL_COLOR
-    : ONCALL_COLOR;
   const hasAbsenceConflict = isBlockStart && onCallNameKey
     ? absences.some(a => a.person_name === onCallNameKey && a.start_date <= weekEnd && a.end_date >= weekStart)
     : false;
@@ -1212,12 +1251,6 @@ function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, o
     ? (doctorOncall ?? []).filter(e => e.end >= weekStart && e.start <= weekEnd)
     : [];
 
-  const hasOnCallBar = showOnCallBar && !!onCallResult;
-  // Date splits — tech on-call date-specific overrides for this week
-  const weekTechSplits = (showOnCallBar && techDateOverrides?.length)
-    ? techDateOverrides.filter(o => o.start <= weekEnd && o.end >= weekStart)
-    : [];
-  const hasTechSplits = weekTechSplits.length > 0;
   // Lane layout: doctor on-call entries first, then tech on-call, then closures/absences/research
   const docBarCount = weekDoctorOncall.length;
   const techBarLane = docBarCount; // tech on-call starts after all doctor on-call bars
@@ -1311,69 +1344,45 @@ function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, o
               </div>
             );
           })}
-          {/* Tech On Call bar — amber; segmented when date splits exist, else full-week */}
-          {hasOnCallBar && !hasTechSplits && (
-            <div
-              className="absence-bar oncall-cal-bar"
-              style={{
-                left: '2px',
-                width: 'calc(100% - 4px)',
-                top:  `${30 + techBarLane * 22}px`,
-                background: ONCALL_COLOR,
-                borderRadius: 3,
-                opacity: 0.88,
-                pointerEvents: 'auto',
-                cursor: isAdmin ? 'pointer' : 'default',
-              }}
-              title={`Tech On Call: ${onCallResult.person}${onCallResult.note ? ` · ${onCallResult.note}` : ''}${onCallResult.isOverride ? ' (Override)' : ''}${hasAbsenceConflict ? ' · ⚠ Has absence this week' : ''}`}
-              onMouseEnter={e => {
-                // Show the full block date range (e.g. "Aug 17 – Sep 13"), not just the week.
-                const blockPos = getBlockPosition(rowWeekStr, oncallSettings);
-                const blockDetail = (() => {
-                  if (!blockPos) return formatRange(weekStart, weekEnd);
-                  const bStart = addWeeks(rowWeekStr, -(blockPos.weekInBlock - 1));
-                  const bEnd   = addWeeks(rowWeekStr, blockPos.totalWeeks - blockPos.weekInBlock);
-                  return formatBlockRange(bStart, bEnd);
+          {/* Tech On-Call bar — per-day segments; overrides shown in person's color */}
+          {hasOnCallBar && techOnCallSegments.map((seg, idx) => {
+            const isFirst = idx === 0;
+            const isLast  = idx === techOnCallSegments.length - 1;
+            const leftOffset = isFirst ? 2 : 0;
+            const rightPad   = isLast  ? 2 : 0;
+            const segPersonColor = seg.result.isOverride
+              ? (people ?? []).find(p => p.name.trim().toLowerCase() === seg.result.person?.trim()?.toLowerCase())?.color ?? ONCALL_COLOR
+              : ONCALL_COLOR;
+            const segLabel = `${seg.result.person} · Tech On Call${seg.result.isOverride ? ' (Override)' : ''}`;
+            const tipDetail = seg.result.isOverride
+              ? `Override · ${formatRange(toDateStr(week[seg.startCol]), toDateStr(week[seg.endCol]))}${seg.result.note ? ` · ${seg.result.note}` : ''}`
+              : (() => {
+                  const blockPos = getBlockPosition(dateStrToIsoWeek(toDateStr(week[seg.startCol])), oncallSettings);
+                  if (!blockPos) return '';
+                  const bStart = addWeeks(dateStrToIsoWeek(toDateStr(week[seg.startCol])), -(blockPos.weekInBlock - 1));
+                  const bEnd   = addWeeks(dateStrToIsoWeek(toDateStr(week[seg.startCol])), blockPos.totalWeeks - blockPos.weekInBlock);
+                  return `Tech On Call · ${formatBlockRange(bStart, bEnd)}`;
                 })();
-                showBarTip(e, [{ color: personColor, name: onCallResult.person, detail: `Tech On Call · ${blockDetail}${onCallResult.note ? ` · ${onCallResult.note}` : ''}` }]);
-              }}
-              onMouseLeave={hideBarTip}
-              onClick={isAdmin ? (e) => { e.stopPropagation(); onOncallChipClick(rowWeekStr, e.currentTarget.getBoundingClientRect()); } : undefined}
-            >
-              <span className="absence-bar-label">{onCallResult.person}{onCallResult.note ? ` · ${onCallResult.note}` : ' · Tech On Call'}{hasAbsenceConflict ? ' ⚠' : ''}</span>
-            </div>
-          )}
-          {hasOnCallBar && hasTechSplits && weekTechSplits.map(split => {
-            const barStart = split.start < weekStart ? weekStart : split.start;
-            const barEnd   = split.end   > weekEnd   ? weekEnd   : split.end;
-            const startCol = week.findIndex(d => toDateStr(d) === barStart);
-            const endCol   = week.findIndex(d => toDateStr(d) === barEnd);
-            if (startCol < 0 || endCol < 0) return null;
-            const isBarStart = split.start >= weekStart;
-            const isBarEnd   = split.end   <= weekEnd;
-            const label = `${split.person} · Tech On Call${split.note ? ` · ${split.note}` : ''} (Date Split)`;
-            const splitColor = (people ?? []).find(p => p.name.trim().toLowerCase() === split.person?.trim()?.toLowerCase())?.color ?? ONCALL_COLOR;
-            const splitTipItems = [{ color: splitColor, name: split.person, detail: `Tech On Call · ${formatRange(split.start, split.end)}${split.note ? ` · ${split.note}` : ''}` }];
             return (
               <div
-                key={`tdo-${split.id}`}
+                key={idx}
                 className="absence-bar oncall-cal-bar"
                 style={{
-                  left:   `calc(${startCol} / 7 * 100% + 2px)`,
-                  width:  `calc(${endCol - startCol + 1} / 7 * 100% - 4px)`,
-                  top:    `${30 + techBarLane * 22}px`,
-                  background: ONCALL_COLOR,
-                  borderRadius: `${isBarStart ? 3 : 0}px ${isBarEnd ? 3 : 0}px ${isBarEnd ? 3 : 0}px ${isBarStart ? 3 : 0}px`,
-                  opacity: 0.88,
+                  left:         `calc(${seg.startCol} / 7 * 100% + ${leftOffset}px)`,
+                  width:        `calc(${seg.endCol - seg.startCol + 1} / 7 * 100% - ${leftOffset + rightPad}px)`,
+                  top:          `${30 + techBarLane * 22}px`,
+                  background:   segPersonColor,
+                  borderRadius: `${isFirst ? 3 : 0}px ${isLast ? 3 : 0}px ${isLast ? 3 : 0}px ${isFirst ? 3 : 0}px`,
+                  opacity:      0.88,
                   pointerEvents: 'auto',
-                  cursor: isAdmin ? 'pointer' : 'default',
+                  cursor:       isAdmin ? 'pointer' : 'default',
                 }}
-                title={label}
-                onMouseEnter={e => showBarTip(e, splitTipItems)}
+                title={segLabel}
+                onMouseEnter={e => showBarTip(e, [{ color: segPersonColor, name: seg.result.person, detail: tipDetail }])}
                 onMouseLeave={hideBarTip}
-                onClick={isAdmin ? (e) => { e.stopPropagation(); onOncallChipClick(rowWeekStr, e.currentTarget.getBoundingClientRect()); } : undefined}
+                onClick={isAdmin ? (e) => { e.stopPropagation(); onTechBarClick?.(weekMonStr); } : undefined}
               >
-                <span className="absence-bar-label">{label}</span>
+                <span className="absence-bar-label">{segLabel}</span>
               </div>
             );
           })}
@@ -2225,323 +2234,112 @@ function RangeChooser({ start, end, x, y, onAddAbsence, onClinicClosed, onClose 
   );
 }
 
-// ─── On-call week popover ─────────────────────────────────────────────────────
+// ─── Tech On-Call Override Modal ───────────────────────────────────────────────
 
-function OnCallWeekPopover({ weekStr, rect, settings, overrides, techDateOverrides, eligiblePool, onClose, onSaveOverride, onSaveBlock, onDeleteOverride, onStartHere, onSaveTechDateOverride, onDeleteTechDateOverride }) {
-  const existingOverride = (overrides ?? []).find(o => o.week_key === weekStr);
-  const blockLength = settings?.blockWeeks ?? 4;
-  const hasAnchor   = !!settings?.anchorWeek;
-  const computed    = getOnCallForWeek(weekStr, settings, overrides ?? []);
-  const blockPos    = getBlockPosition(weekStr, settings);
-  const personColor = computed
-    ? (eligiblePool ?? []).find(p => p.name.trim().toLowerCase() === computed.person.trim().toLowerCase())?.color ?? ONCALL_COLOR
-    : ONCALL_COLOR;
+function TechOncallOverrideModal({ weekMonStr, settings, techDateOverrides, eligiblePool, people, onClose, onSave, onDelete }) {
+  const defaultEnd = addOffsetDays(weekMonStr, 6); // Sunday of same week
+  const [startStr, setStartStr] = useState(weekMonStr);
+  const [endStr,   setEndStr]   = useState(defaultEnd);
+  const [note,     setNote]     = useState('');
+  const [saving,   setSaving]   = useState(false);
 
-  // Compute Mon–Fri of this week as YYYY-MM-DD strings for date constraints
-  const [wy, ww] = weekStr.split('-W').map(Number);
-  const jan4ms = Date.UTC(wy, 0, 4);
-  const jan4dow = new Date(jan4ms).getUTCDay() || 7;
-  const weekMonMs = jan4ms - (jan4dow - 1) * 86400000 + (ww - 1) * 7 * 86400000;
-  const fmtUTC = (ms) => { const d = new Date(ms); return `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}-${String(d.getUTCDate()).padStart(2,'0')}`; };
-  const weekMonStr = fmtUTC(weekMonMs);
-  const weekFriStr = fmtUTC(weekMonMs + 4 * 86400000);
+  const personColor = (name) =>
+    (people ?? []).find(p => p.name.trim().toLowerCase() === name.trim().toLowerCase())?.color ?? ONCALL_COLOR;
 
-  // Splits for this week
-  const weekSplits = (techDateOverrides ?? []).filter(o => o.start <= weekFriStr && o.end >= weekMonStr);
-  const splitPersonColor = (name) =>
-    (eligiblePool ?? []).find(p => p.name.trim().toLowerCase() === name.trim().toLowerCase())?.color ?? ONCALL_COLOR;
-
-  const [applyBlock,        setApplyBlock]        = useState(false);
-  const [assigning,         setAssigning]         = useState(false);
-  const [startConfirmPerson, setStartConfirmPerson] = useState(null);
-  const [savingStart,       setSavingStart]       = useState(false);
-  const [overrideNote,      setOverrideNote]      = useState(existingOverride?.note ?? '');
-  const [showSplitForm,     setShowSplitForm]     = useState(false);
-  const [splitStart,        setSplitStart]        = useState(weekMonStr);
-  const [splitEnd,          setSplitEnd]          = useState(weekFriStr);
-  const [splitNote,         setSplitNote]         = useState('');
-  const [savingSplit,       setSavingSplit]        = useState(false);
-
-  // Position anchored near the clicked chip/affordance
-  const popoverWidth = 280;
-  let left = Math.round(rect.left);
-  if (left + popoverWidth > window.innerWidth - 12) left = window.innerWidth - popoverWidth - 12;
-  if (left < 8) left = 8;
-  let top = Math.round(rect.bottom + 6);
-  if (top + 360 > window.innerHeight - 8) top = Math.round(rect.top) - 366;
-  if (top < 8) top = 8;
-
-  const handlePickPerson = async (personName) => {
-    setAssigning(true);
-    const note = overrideNote.trim() || null;
-    if (applyBlock) {
-      await onSaveBlock(weekStr, personName, blockLength, note);
-    } else {
-      await onSaveOverride(weekStr, personName, note);
-    }
-    setAssigning(false);
-    onClose();
+  const handleStartChange = (val) => {
+    if (!val) return;
+    const monday = snapToMonday(val);
+    setStartStr(monday);
+    if (endStr < monday) setEndStr(addOffsetDays(monday, 6));
+  };
+  const handleEndChange = (val) => {
+    if (!val) return;
+    setEndStr(snapToSunday(val));
+  };
+  const handleSave = async (personName) => {
+    if (!startStr || !endStr || saving) return;
+    setSaving(true);
+    await onSave({ id: `tdo-${Date.now()}`, person: personName, start: startStr, end: endStr, note: note.trim() || null });
+    setSaving(false);
+    setNote('');
   };
 
-  const handleClearOverride = async () => {
-    setAssigning(true);
-    await onDeleteOverride(weekStr);
-    setAssigning(false);
-    onClose();
-  };
+  const normalPerson = settings?.anchorWeek && startStr
+    ? getOnCallPerson(dateStrToIsoWeek(startStr), settings)
+    : null;
 
-  const handleSaveSplit = async (personName) => {
-    if (!splitStart || !splitEnd || !personName) return;
-    setSavingSplit(true);
-    await onSaveTechDateOverride({
-      id: `tdo-${Date.now()}`,
-      person: personName,
-      start: splitStart,
-      end: splitEnd,
-      note: splitNote.trim() || null,
-    });
-    setSavingSplit(false);
-    setShowSplitForm(false);
-    setSplitNote('');
-    setSplitStart(weekMonStr);
-    setSplitEnd(weekFriStr);
-  };
-
-  const handleConfirmStart = async () => {
-    if (!startConfirmPerson) return;
-    setSavingStart(true);
-    await onStartHere(weekStr, startConfirmPerson);
-    setSavingStart(false);
-    onClose();
-  };
-
-  const pool = eligiblePool ?? [];
+  const sortedOverrides = [...(techDateOverrides ?? [])].sort((a, b) => a.start.localeCompare(b.start));
 
   return (
-    <div className="oncall-popover" style={{ top, left, width: popoverWidth }} onClick={e => e.stopPropagation()}>
-      <div className="oncall-popover-header">
-        <span style={{ fontWeight: 600, fontSize: 13 }}>Tech On Call · {weekStr.replace('-W', ' W')}</span>
-        <button className="btn btn-icon" style={{ minHeight: 24, padding: '2px 4px' }} onClick={onClose}>
-          <X size={13} />
-        </button>
-      </div>
-
-      {/* Current assignment */}
-      <div className="oncall-popover-current">
-        {computed ? (
-          <>
-            <span className="oncall-popover-dot" style={{ background: personColor }} />
-            <span className="oncall-popover-name">{computed.person}</span>
-            {computed.isOverride && <span className="oncall-popover-badge">Override</span>}
-            {blockPos && (
-              <span className="oncall-popover-pos">Week {blockPos.weekInBlock} of {blockPos.totalWeeks}</span>
-            )}
-            {computed.note && (
-              <span style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 4, fontStyle: 'italic' }}>· {computed.note}</span>
-            )}
-          </>
-        ) : (
-          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>No One Assigned</span>
-        )}
-      </div>
-
-      <div className="oncall-popover-divider" />
-
-      {pool.length === 0 ? (
-        <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '10px 0', textAlign: 'center', lineHeight: 1.6 }}>
-          No On-Call Eligible Techs.<br />
-          Mark Techs With The On Call Role In Staff Setup.
+    <div className="overlay" onClick={onClose}>
+      <div className="overlay-modal" style={{ maxWidth: 380 }} onClick={e => e.stopPropagation()}>
+        <div className="overlay-header">
+          <span style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
+            <span style={{ width: 10, height: 10, borderRadius: '50%', background: ONCALL_COLOR, flexShrink: 0, display: 'inline-block' }} />
+            Tech On Call · Override
+          </span>
+          <button className="overlay-close" onClick={onClose}><X size={16} /></button>
         </div>
-      ) : hasAnchor ? (
-        /* ─── Rotation active: assign override ─── */
-        <div className="oncall-popover-section">
-          <div className="oncall-popover-section-label">
-            {applyBlock ? `Assign ${blockLength}-Week Block:` : 'Assign This Week:'}
+
+        <div className="overlay-form">
+          <div className="overlay-field">
+            <label className="overlay-label">From (Monday)</label>
+            <input type="date" className="overlay-input" value={startStr}
+              onChange={e => handleStartChange(e.target.value)} />
           </div>
-          {/* Note / switch reason — shown on bar */}
-          <input
-            type="text"
-            value={overrideNote}
-            onChange={e => setOverrideNote(e.target.value)}
-            placeholder="Note (e.g. Covering for Yadi)"
-            maxLength={60}
-            style={{
-              width: '100%', boxSizing: 'border-box',
-              fontSize: 11, padding: '4px 7px', marginBottom: 8,
-              borderRadius: 5, border: '0.5px solid var(--border)',
-              background: 'var(--bg-surface)', color: 'var(--text-primary)',
-            }}
-          />
+          <div className="overlay-field">
+            <label className="overlay-label">To (Sunday)</label>
+            <input type="date" className="overlay-input" value={endStr} min={startStr}
+              onChange={e => handleEndChange(e.target.value)} />
+          </div>
+          <div className="overlay-field">
+            <label className="overlay-label">Note (optional)</label>
+            <input type="text" className="overlay-input" value={note}
+              onChange={e => setNote(e.target.value)} placeholder="e.g. covering swap" maxLength={60} />
+          </div>
+
+          {normalPerson && (
+            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 8, lineHeight: 1.5 }}>
+              Rotation for this period: <strong style={{ color: 'var(--text-primary)' }}>{normalPerson}</strong>
+            </div>
+          )}
+
+          <div className="overlay-label" style={{ marginBottom: 6 }}>Who covers this period:</div>
           <div className="oncall-pool-pills">
-            {pool.map(p => (
+            {(eligiblePool ?? []).map(p => (
               <button
                 key={p.id}
                 className="oncall-pool-pill"
-                onClick={() => !assigning && handlePickPerson(p.name)}
-                disabled={assigning}
+                disabled={saving || !startStr || !endStr}
+                onClick={() => handleSave(p.name)}
               >
                 <span className="oncall-pool-pill-dot" style={{ background: p.color }} />
                 {p.name}
               </button>
             ))}
           </div>
-          <label className="oncall-block-checkbox">
-            <input
-              type="checkbox"
-              checked={applyBlock}
-              onChange={e => setApplyBlock(e.target.checked)}
-            />
-            Apply As {blockLength}-Week Block
-          </label>
-          {existingOverride && (
-            <button
-              className="btn btn-pill"
-              style={{ fontSize: 11, minHeight: 26, marginTop: 8, color: '#dc2626', borderColor: '#dc2626' }}
-              onClick={handleClearOverride}
-              disabled={assigning}
-            >
-              Clear Override
-            </button>
-          )}
-        </div>
-      ) : (
-        /* ─── No anchor yet: start rotation here ─── */
-        <div className="oncall-popover-section">
-          <div className="oncall-popover-section-label">Start Rotation Here</div>
-          {startConfirmPerson ? (
-            <div className="oncall-popover-confirm">
-              <AlertCircle size={13} style={{ color: '#f59e0b', flexShrink: 0 }} />
-              <div style={{ fontSize: 11, lineHeight: 1.6 }}>
-                <strong>{startConfirmPerson}</strong> Goes First Starting {weekStr.replace('-W', ' W')}.
-                Auto-Rotation Activates From Here.
-              </div>
-              <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                <button
-                  className="btn btn-primary btn-pill"
-                  style={{ fontSize: 11, minHeight: 26 }}
-                  onClick={handleConfirmStart}
-                  disabled={savingStart}
-                >
-                  {savingStart ? '…' : 'Confirm'}
-                </button>
-                <button
-                  className="btn btn-pill"
-                  style={{ fontSize: 11, minHeight: 26 }}
-                  onClick={() => setStartConfirmPerson(null)}
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          ) : (
-            <>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 8, lineHeight: 1.5 }}>
-                Pick A Tech To Set This Week As Block 1 And Activate The Auto-Rotation.
-              </div>
-              <div className="oncall-pool-pills">
-                {pool.map(p => (
+
+          {sortedOverrides.length > 0 && (
+            <div style={{ marginTop: 14, borderTop: '0.5px solid var(--border)', paddingTop: 10 }}>
+              <div className="overlay-label" style={{ marginBottom: 6 }}>Existing Overrides</div>
+              {sortedOverrides.map(o => (
+                <div key={o.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, padding: '5px 0', borderBottom: '0.5px solid var(--border)' }}>
+                  <div style={{ width: 7, height: 7, borderRadius: '50%', background: personColor(o.person), flexShrink: 0 }} />
+                  <span style={{ flex: 1, color: 'var(--text-primary)' }}>
+                    {o.person}
+                    <span style={{ color: 'var(--text-muted)' }}> · {formatRange(o.start, o.end)}{o.note ? ` · ${o.note}` : ''}</span>
+                  </span>
                   <button
-                    key={p.id}
-                    className="oncall-pool-pill"
-                    onClick={() => setStartConfirmPerson(p.name)}
-                  >
-                    <span className="oncall-pool-pill-dot" style={{ background: p.color }} />
-                    {p.name}
-                  </button>
-                ))}
-              </div>
-            </>
+                    style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', fontSize: 16, lineHeight: 1, padding: '0 3px' }}
+                    onClick={() => onDelete(o.id)}
+                    title="Remove override"
+                  >×</button>
+                </div>
+              ))}
+            </div>
           )}
         </div>
-      )}
-
-      {/* Date splits — always shown when rotation is configured */}
-      {hasAnchor && onSaveTechDateOverride && (
-        <>
-          <div className="oncall-popover-divider" />
-          <div className="oncall-popover-section">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-              <div className="oncall-popover-section-label" style={{ margin: 0 }}>Date Splits This Week</div>
-              {!showSplitForm && (
-                <button
-                  className="btn btn-pill"
-                  style={{ fontSize: 10, minHeight: 22, padding: '1px 8px' }}
-                  onClick={() => setShowSplitForm(true)}
-                >
-                  + Add Split
-                </button>
-              )}
-            </div>
-
-            {/* Existing splits */}
-            {weekSplits.map(split => (
-              <div key={split.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, padding: '3px 0', borderBottom: '0.5px solid var(--border)' }}>
-                <div style={{ width: 7, height: 7, borderRadius: '50%', background: splitPersonColor(split.person), flexShrink: 0 }} />
-                <span style={{ flex: 1, color: 'var(--text-primary)' }}>
-                  {split.person}
-                  <span style={{ color: 'var(--text-muted)' }}> · {split.start}–{split.end}{split.note ? ` · ${split.note}` : ''}</span>
-                </span>
-                <button
-                  style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', fontSize: 14, lineHeight: 1, padding: '0 2px' }}
-                  onClick={() => onDeleteTechDateOverride(split.id)}
-                  title="Remove split"
-                >×</button>
-              </div>
-            ))}
-            {weekSplits.length === 0 && !showSplitForm && (
-              <div style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.5 }}>
-                No date splits — whole week uses rotation / override above.
-              </div>
-            )}
-
-            {/* Add split form */}
-            {showSplitForm && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
-                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                  <input
-                    type="date" value={splitStart} min={weekMonStr} max={weekFriStr}
-                    onChange={e => { setSplitStart(e.target.value); if (e.target.value > splitEnd) setSplitEnd(e.target.value); }}
-                    style={{ fontSize: 11, padding: '2px 4px', borderRadius: 4, border: '0.5px solid var(--border)', background: 'var(--bg-surface)', color: 'var(--text-primary)', flex: 1 }}
-                  />
-                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>–</span>
-                  <input
-                    type="date" value={splitEnd} min={splitStart || weekMonStr} max={weekFriStr}
-                    onChange={e => setSplitEnd(e.target.value)}
-                    style={{ fontSize: 11, padding: '2px 4px', borderRadius: 4, border: '0.5px solid var(--border)', background: 'var(--bg-surface)', color: 'var(--text-primary)', flex: 1 }}
-                  />
-                </div>
-                <input
-                  type="text" value={splitNote} onChange={e => setSplitNote(e.target.value)}
-                  placeholder="Note (optional)"
-                  maxLength={60}
-                  style={{ fontSize: 11, padding: '3px 6px', borderRadius: 4, border: '0.5px solid var(--border)', background: 'var(--bg-surface)', color: 'var(--text-primary)' }}
-                />
-                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 2 }}>Pick who covers this date range:</div>
-                <div className="oncall-pool-pills">
-                  {(eligiblePool ?? []).map(p => (
-                    <button
-                      key={p.id}
-                      className="oncall-pool-pill"
-                      onClick={() => !savingSplit && splitStart && splitEnd && handleSaveSplit(p.name)}
-                      disabled={savingSplit || !splitStart || !splitEnd}
-                    >
-                      <span className="oncall-pool-pill-dot" style={{ background: p.color }} />
-                      {p.name}
-                    </button>
-                  ))}
-                </div>
-                <button
-                  className="btn btn-pill"
-                  style={{ fontSize: 10, minHeight: 22, alignSelf: 'flex-start' }}
-                  onClick={() => { setShowSplitForm(false); setSplitNote(''); setSplitStart(weekMonStr); setSplitEnd(weekFriStr); }}
-                >
-                  Cancel
-                </button>
-              </div>
-            )}
-          </div>
-        </>
-      )}
+      </div>
     </div>
   );
 }
@@ -2552,7 +2350,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
   const {
     data, absences, addAbsence, editAbsence, removeAbsence, managerInitials, addLog,
     calendarOverrides, addCalendarOverride, removeCalendarOverride, isAdmin,
-    oncall, oncallOverrides, saveOncallOverride, deleteOncallOverride, saveOncall,
+    oncall, oncallOverrides, saveOncall,
     researchAssignments, researchTableReady, addResearchAssignment, editResearchAssignment, removeResearchAssignment,
   } = useApp();
   const people      = data.people ?? [];
@@ -2642,7 +2440,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
   const prevPanelRef    = useRef(null);    // prev-month panel element
   const currPanelRef    = useRef(null);    // current-month panel element
   const isSettlingRef   = useRef(false);   // true while we programmatically reset scrollTop
-  const [onCallPopover, setOnCallPopover] = useState(null); // { weekStr, rect }
+  const [techOverrideModal, setTechOverrideModal] = useState(null); // { weekMonStr }
   const [docOncallModal, setDocOncallModal] = useState(null); // null | { entry } — entry has id when editing
 
   // Category filter chips — staff view only shows non-personal types
@@ -2884,7 +2682,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
         if (closureModal)    { setClosureModal(null);     return; }
         if (modal)           { setModal(null);             return; }
         if (rangeChooser)    { setRangeChooser(null);     return; }
-        if (onCallPopover)   { setOnCallPopover(null);    return; }
+        if (techOverrideModal) { setTechOverrideModal(null); return; }
         if (dayPanel)        { setDayPanel(null);          return; }
         if (showOncallPanel) { setShowOncallPanel(false); return; }
         if (rosterPerson)    { setRosterPerson(null);     return; }
@@ -2894,7 +2692,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
-  }, [closureModal, modal, rangeChooser, onCallPopover, dayPanel, showOncallPanel, rosterPerson, view, onClose]);
+  }, [closureModal, modal, rangeChooser, techOverrideModal, dayPanel, showOncallPanel, rosterPerson, view, onClose]);
 
   // ─── Drag-range selection (manager only) ───────────────────────────────────
   const handleCellMouseDown = useCallback((ds) => {
@@ -3206,46 +3004,11 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
     return result;
   }, [researchAssignments, removeResearchAssignment, addLog]);
 
-  // ─── On-call chip handlers (manager only) ──────
-  const handleOncallChipClick = useCallback((weekStr, rect) => {
+  // ─── Tech on-call override modal handler (manager only) ──────
+  const handleTechBarClick = useCallback((weekMonStr) => {
     setDayPanel(null);
-    setOnCallPopover({ weekStr, rect });
+    setTechOverrideModal({ weekMonStr });
   }, []);
-
-  const handleSaveOncallOverride = useCallback(async (weekStr, personName, note) => {
-    const result = await saveOncallOverride({ week_key: weekStr, person_name: personName, note: note ?? null });
-    if (!result?.error) addLog({ action: 'On-call override set', personName, day: weekStr, detail: note ? `Note: ${note}` : '' });
-  }, [saveOncallOverride, addLog]);
-
-  // Save overrides for weekStr and the following (blockLength-1) weeks
-  const handleSaveOncallBlock = useCallback(async (weekStr, personName, blockLength, note) => {
-    for (let i = 0; i < blockLength; i++) {
-      const wk = i === 0 ? weekStr : addWeeks(weekStr, i);
-      const result = await saveOncallOverride({ week_key: wk, person_name: personName, note: note ?? null });
-      if (result?.error) break;
-    }
-    addLog({ action: 'On-call block set', personName, day: weekStr, detail: `${blockLength} week${blockLength !== 1 ? 's' : ''}${note ? ` — ${note}` : ''}` });
-  }, [saveOncallOverride, addLog]);
-
-  const handleDeleteOncallOverride = useCallback(async (weekStr) => {
-    const result = await deleteOncallOverride(weekStr);
-    if (!result?.error) addLog({ action: 'On-call override removed', personName: '', day: weekStr, detail: '' });
-  }, [deleteOncallOverride, addLog]);
-
-  // "Start Rotation Here": reorder eligible rotation so personName is first, set anchor
-  const handleStartHere = useCallback(async (weekStr, personName) => {
-    if (!oncall) return;
-    const rotation = (oncall.rotation ?? []).filter(n => eligibleNames.has(n));
-    const idx = rotation.findIndex(n => n.trim().toLowerCase() === personName.trim().toLowerCase());
-    let newRotation;
-    if (idx < 0) {
-      newRotation = [personName, ...rotation];
-    } else {
-      newRotation = [...rotation.slice(idx), ...rotation.slice(0, idx)];
-    }
-    const result = await saveOncall({ ...oncall, anchorWeek: weekStr, rotation: newRotation });
-    if (!result?.error) addLog({ action: 'On-call rotation restarted', personName, day: weekStr, detail: `Rotation anchored from ${weekStr}` });
-  }, [oncall, saveOncall, eligibleNames, addLog]);
 
   return (
     <div
@@ -3359,7 +3122,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
                       techDateOverrides={oncall?.techDateOverrides ?? []}
                       people={people}
                       isAdmin={isAdmin}
-                      onOncallChipClick={handleOncallChipClick}
+                      onTechBarClick={isAdmin ? handleTechBarClick : undefined}
                       eligiblePool={eligiblePool}
                       dragRange={null}
                       onCellMouseDown={undefined}
@@ -3395,7 +3158,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
                       techDateOverrides={oncall?.techDateOverrides ?? []}
                       people={people}
                       isAdmin={isAdmin}
-                      onOncallChipClick={handleOncallChipClick}
+                      onTechBarClick={isAdmin ? handleTechBarClick : undefined}
                       eligiblePool={eligiblePool}
                       dragRange={dragRange}
                       onCellMouseDown={isAdmin ? handleCellMouseDown : undefined}
@@ -3431,7 +3194,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
                       techDateOverrides={oncall?.techDateOverrides ?? []}
                       people={people}
                       isAdmin={isAdmin}
-                      onOncallChipClick={handleOncallChipClick}
+                      onTechBarClick={isAdmin ? handleTechBarClick : undefined}
                       eligiblePool={eligiblePool}
                       dragRange={null}
                       onCellMouseDown={undefined}
@@ -3504,22 +3267,17 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
         </div>
       )}
 
-      {/* On-call week popover — manager only */}
-      {isAdmin && onCallPopover && !modal && !closureModal && (
-        <OnCallWeekPopover
-          weekStr={onCallPopover.weekStr}
-          rect={onCallPopover.rect}
+      {/* Tech on-call override modal — manager only */}
+      {isAdmin && techOverrideModal && !modal && !closureModal && (
+        <TechOncallOverrideModal
+          weekMonStr={techOverrideModal.weekMonStr}
           settings={effectiveOncallSettings}
-          overrides={oncallOverrides}
           techDateOverrides={oncall?.techDateOverrides ?? []}
           eligiblePool={eligiblePool}
-          onClose={() => setOnCallPopover(null)}
-          onSaveOverride={handleSaveOncallOverride}
-          onSaveBlock={handleSaveOncallBlock}
-          onDeleteOverride={handleDeleteOncallOverride}
-          onStartHere={handleStartHere}
-          onSaveTechDateOverride={handleSaveTechDateOverride}
-          onDeleteTechDateOverride={handleDeleteTechDateOverride}
+          people={people}
+          onClose={() => setTechOverrideModal(null)}
+          onSave={handleSaveTechDateOverride}
+          onDelete={handleDeleteTechDateOverride}
         />
       )}
 
