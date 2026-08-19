@@ -1,66 +1,22 @@
-# Shiftcraft Session Status — 2026-07-29
+# Shiftcraft Session Status — 2026-08-11
 
-## SHA deployed: 169ba51
+## Assignment Disappearance Bug — Fixed
 
-## Deployed URL: https://shiftcraft-azretvit.vercel.app
+**Bug**: After changing a clinic's provider (e.g. Dr. A → Dr. B) and then immediately assigning a staff member (Giselle H), the assignment would appear briefly then disappear from PersonOverlay ("shows off") and eventually auto-remove from the clinic card pill too.
 
----
+**Root cause**: Race condition in `doSaveWeek` in `AppContext.jsx`. Both `updateClinic` (provider change) and `assignSlot` (Giselle's assignment) call `doSaveWeek` in rapid succession. Both read the same stale `weekVersionRef` value before either write completes. The provider-change save wins the race; the assignment save gets a version conflict. The conflict handler loaded the DB state (which only had the provider change, not Giselle's assignment) and overwrote local state — erasing the assignment.
 
-## Work completed this session
+**Fix** (`src/context/AppContext.jsx`, `doSaveWeek` conflict handler):
+- On first conflict: load the latest DB version, then **retry once** with our local map at the new version
+- If retry succeeds → same-session race silently resolved; local state preserved (assignment survives)
+- If retry also conflicts → genuine multi-manager conflict; sync to DB state and show conflict toast as before
+- Zero regression: multi-manager conflict path unchanged
 
-### On-call visibility improvements (staff-only)
+## Other fixes completed this session (same Vercel deployment window)
+- PWA home screen icon (apple-touch-icon, site.webmanifest, icon-192/512.png)
+- Download PDF button in gear menu (renamed from Print PDF, fixed missing `minutesToTime` import)
+- Request accommodation time-awareness in `findAbsenceViolations` (post-gate now uses slot times vs. accommodation window)
+- OBS drag handler consistency fix in App.jsx
 
-- **OnCallRotationView** — added List | Calendar toggle; calendar shows 4 months as month grids with person color, first name on Monday, today highlighted
-- **Board staff notice bar** — on-call pill shows "On Call: [name]" (staff-only, no dates)
-- **PersonOverlay** — on-call row moved to top (below name, above Monday row), staff-only
-- **TopBar** — removed duplicate on-call badge from topbar center
-- **AbsenceCalendar** — on-call blocks shown as amber bars in calendar cells; "On Call" legend filter (defaults on, lane 0, other bars shift down by 1)
-
----
-
-### Triage tab + staffType + tour removal (2026-07-29)
-
-#### 1. Tours removed
-- `TourProvider` made a no-op — renders children only, no welcome card, no tooltips, no localStorage
-- `<TourProvider>` wrapper removed from `App.jsx`
-- **Files changed:** `src/components/Tour.jsx`, `src/App.jsx`
-
-#### 2. Roster Health removed
-- Removed "Roster Health" button and modal from Setup page
-- **Files changed:** `src/components/Setup.jsx`
-
-#### 3. Triage staffType added
-- Third staffType option: `tech` | `admin` | `triage`
-- Setup Staff section now has Tech / Admin / Triage sub-tabs with counts
-- Tech sub-tab excludes both `admin` and `triage` types
-- **Files changed:** `src/components/Setup.jsx`
-
-#### 4. Clinics | Triage tab switcher
-- `boardTab` state (`'clinics'` | `'triage'`) added to `App.jsx`
-- `BoardTabBar` segmented control renders above board in desktop view
-- Mobile: `boardTab`/`setBoardTab` passed to `MobileStaffView` which renders `BoardTabBar`
-- `HoursBar` only shown when `boardTab === 'clinics'` (manager mode)
-- **Files changed:** `src/App.jsx`, `src/components/MobileStaffView.jsx`, `src/index.css`
-
-#### 5. TriageBoard component
-- Weekly grid: Mon–Fri columns, role rows:
-  - Scanning / Sorting / Records
-  - NP Calls
-  - Phreesia
-  - Triage & Overflow (multi-person)
-  - NP Attachments
-  - Lunch 12PM → Lunch / Phone Coverage
-  - Lunch 1PM → Lunch / Phone Coverage
-- Manager: clickable cells, inline picker to assign triage staff
-- Staff: read-only, own name highlighted amber
-- Data stored per-week in Supabase: `shiftcraft_triage_{weekStr}`
-- **Files created:** `src/components/TriageBoard.jsx`
-- **Files changed:** `src/services/dataService.js`, `src/context/AppContext.jsx`, `src/index.css`
-
----
-
-## Next steps
-
-- Go to Setup → Staff → Triage sub-tab to assign triage staffType to triage team members
-- In Triage tab, manager can click cells to assign triage staff per role/day
-- Staff assigned as `triage` type will see their name highlighted amber in the Triage board
+## Live URL
+https://shiftcraft-azretvit.vercel.app

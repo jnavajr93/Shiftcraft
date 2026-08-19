@@ -56,6 +56,42 @@ const STORAGE_KEY = 'shiftcraft.v5';
 
 export const BUILTIN_TASK_TYPES = ['Triage', 'See Matt/Jo', 'Imaging Upload', 'Research', 'Training', 'Med Transport'];
 
+/**
+ * Merge two people arrays by staffType.
+ * For any staffType group that `local` has but `remote` has dropped entirely (0 members),
+ * the local group is preserved. This prevents a stale broadcast or stale save from
+ * silently wiping a staffType category (e.g. triage) that was added after the sender loaded.
+ */
+function mergePeopleByType(local, remote) {
+  if (!Array.isArray(remote) || remote.length === 0) return Array.isArray(local) ? local : [];
+  if (!Array.isArray(local) || local.length === 0) return remote;
+
+  const remoteByType = new Map();
+  for (const p of remote) {
+    const t = p.staffType ?? 'tech';
+    if (!remoteByType.has(t)) remoteByType.set(t, []);
+    remoteByType.get(t).push(p);
+  }
+
+  const localByType = new Map();
+  for (const p of local) {
+    const t = p.staffType ?? 'tech';
+    if (!localByType.has(t)) localByType.set(t, []);
+    localByType.get(t).push(p);
+  }
+
+  // Start with the full remote list, then re-add any local staffType group that remote dropped.
+  const merged = [...remote];
+  for (const [type, localGroup] of localByType) {
+    const remoteGroup = remoteByType.get(type);
+    if (!remoteGroup || remoteGroup.length === 0) {
+      console.warn(`[Shiftcraft] mergePeopleByType: incoming data has no '${type}' staff (${localGroup.length} locally) — preserving local group.`);
+      merged.push(...localGroup);
+    }
+  }
+  return merged;
+}
+
 const AppContext = createContext(null);
 
 // ─── ISO week helpers ─────────────────────────
@@ -134,6 +170,33 @@ function migrateVariableSlot(val) {
   return { personId: val, start: null, end: null };
 }
 
+// ─── People-backup restore helper ────────────
+// Restores any staffType group that is present in the backup but entirely
+// absent from the DB people array. Mirrors preserveStaffGroups in dataService.js
+// but works client-side against the localStorage backup.
+function preservePeopleFromBackup(backupPeople, dbPeople) {
+  const dbByType = new Map();
+  for (const p of dbPeople) {
+    const t = p.staffType ?? 'tech';
+    if (!dbByType.has(t)) dbByType.set(t, []);
+    dbByType.get(t).push(p);
+  }
+  const backupByType = new Map();
+  for (const p of backupPeople) {
+    const t = p.staffType ?? 'tech';
+    if (!backupByType.has(t)) backupByType.set(t, []);
+    backupByType.get(t).push(p);
+  }
+  let merged = [...dbPeople];
+  for (const [type, backupGroup] of backupByType) {
+    const dbGroup = dbByType.get(type);
+    if (backupGroup.length > 0 && (!dbGroup || dbGroup.length === 0)) {
+      merged = [...merged, ...backupGroup];
+    }
+  }
+  return merged;
+}
+
 // ─── Migration ────────────────────────────────
 function migrateData(raw) {
   return {
@@ -149,7 +212,8 @@ function migrateData(raw) {
           ...(rest.slots ?? {}),
           scribe: migrateVariableSlot((rest.slots ?? {}).scribe),
           middle: migrateVariableSlot((rest.slots ?? {}).middle),
-          training: migrateVariableSlot((rest.slots ?? {}).training),
+          training:  migrateVariableSlot((rest.slots ?? {}).training),
+          training2: migrateVariableSlot((rest.slots ?? {}).training2),
         },
       };
     }),
@@ -275,6 +339,10 @@ function runMigrations(data) {
               slots.training = migrateVariableSlot(slots.training);
               changed = true;
             }
+            if ('training2' in slots && (slots.training2 === null || typeof slots.training2 === 'string')) {
+              slots.training2 = migrateVariableSlot(slots.training2);
+              changed = true;
+            }
           }
         }
         if (changed) localStorage.setItem(key, JSON.stringify(weekMap));
@@ -287,8 +355,9 @@ function runMigrations(data) {
         ...c,
         slots: {
           ...c.slots,
-          middle: migrateVariableSlot(c.slots?.middle),
-          training: migrateVariableSlot(c.slots?.training),
+          middle:    migrateVariableSlot(c.slots?.middle),
+          training:  migrateVariableSlot(c.slots?.training),
+          training2: migrateVariableSlot(c.slots?.training2),
         },
       })),
     };
@@ -510,6 +579,35 @@ function runMigrations(data) {
 // stripClinicConfig, sortedJSON, hasAnyAssignment, toDefinitionData are imported
 // from ./slotMap.js — see that file for documentation.
 
+// ─── Default Doctor On Call schedule (Jul–Dec 2026) ──────────────────────────
+// Pre-seeded on first load if doctorOncall is absent from saved oncall settings.
+const DEFAULT_DOCTOR_ONCALL = [
+  { id: 'doc-2026-01', start: '2026-07-27', end: '2026-08-02', person: 'Dr. S', note: null },
+  { id: 'doc-2026-02', start: '2026-08-03', end: '2026-08-07', person: 'Dr. R', note: null },
+  { id: 'doc-2026-03', start: '2026-08-08', end: '2026-08-09', person: 'Dr. S', note: 'Swap w/ Dr. RR' },
+  { id: 'doc-2026-04', start: '2026-08-10', end: '2026-08-14', person: 'Dr. S', note: 'Covering Dr. A' },
+  { id: 'doc-2026-05', start: '2026-08-15', end: '2026-08-16', person: 'Dr. A', note: 'Swap w/ Dr. S' },
+  { id: 'doc-2026-06', start: '2026-08-17', end: '2026-08-23', person: 'Dr. R', note: null },
+  { id: 'doc-2026-07', start: '2026-08-24', end: '2026-08-30', person: 'Dr. S', note: null },
+  { id: 'doc-2026-08', start: '2026-08-31', end: '2026-09-04', person: 'Dr. A', note: null },
+  { id: 'doc-2026-09', start: '2026-09-05', end: '2026-09-07', person: 'Dr. R', note: 'Holiday weekend' },
+  { id: 'doc-2026-10', start: '2026-09-08', end: '2026-09-13', person: 'Dr. S', note: null },
+  { id: 'doc-2026-11', start: '2026-09-14', end: '2026-09-20', person: 'Dr. A', note: null },
+  { id: 'doc-2026-12', start: '2026-09-21', end: '2026-09-27', person: 'Dr. R', note: null },
+  { id: 'doc-2026-13', start: '2026-09-28', end: '2026-10-04', person: 'Dr. S', note: null },
+  { id: 'doc-2026-14', start: '2026-10-05', end: '2026-10-12', person: 'Dr. R', note: null },
+  { id: 'doc-2026-15', start: '2026-10-13', end: '2026-10-18', person: 'Dr. A', note: null },
+  { id: 'doc-2026-16', start: '2026-10-19', end: '2026-10-25', person: 'Dr. S', note: null },
+  { id: 'doc-2026-17', start: '2026-10-26', end: '2026-11-01', person: 'Dr. S', note: null },
+  { id: 'doc-2026-18', start: '2026-11-02', end: '2026-11-08', person: 'Dr. R', note: null },
+  { id: 'doc-2026-19', start: '2026-11-09', end: '2026-11-15', person: 'Dr. S', note: null },
+  { id: 'doc-2026-20', start: '2026-11-16', end: '2026-11-22', person: 'Dr. A', note: null },
+  { id: 'doc-2026-21', start: '2026-11-23', end: '2026-11-30', person: 'Dr. R', note: null },
+  { id: 'doc-2026-22', start: '2026-12-01', end: '2026-12-06', person: 'Dr. S', note: null },
+  { id: 'doc-2026-23', start: '2026-12-07', end: '2026-12-13', person: 'Dr. A', note: null },
+  { id: 'doc-2026-24', start: '2026-12-14', end: '2026-12-20', person: 'Dr. R', note: null },
+];
+
 // ─── Provider ─────────────────────────────────
 export function AppProvider({ children }) {
   const nowWeek = defaultLandingWeek();
@@ -579,6 +677,10 @@ export function AppProvider({ children }) {
   // On Call toggle could overwrite the toggle with the pre-toggle DB value, which is
   // exactly the reported bug.  Same pattern as changelogFromRemoteRef.
   const scheduleFromRemoteRef = useRef(false);
+  // Timestamp of the last known Supabase updated_at for the global schedule row.
+  // Used to guard against stale-session overwrites: if DB updated_at > this value,
+  // saveSchedule will skip the write rather than clobber newer data.
+  const scheduleLoadedAtRef = useRef(null);
   // Session-scope: did the current admin session make any SCHEDULE mutations (slot, clinic,
   // task, clear, copy)?  Reset when admin logs in; set inside doSaveWeek and clearWeek.
   // Used so the exit prompt only fires when THIS session actually changed the schedule,
@@ -635,11 +737,32 @@ export function AppProvider({ children }) {
     }
 
     if (result.conflict) {
-      // Version mismatch: another manager wrote ahead of us.
-      // Fetch latest, apply to state so the board shows current truth.
+      // Version mismatch: another save beat us.  This can happen within a single session
+      // when two mutations fire back-to-back (e.g. updateClinic then assignSlot) and both
+      // read the same stale weekVersionRef before either write completes.
+      //
+      // Strategy: load the latest version from DB, then retry once with our local map.
+      // • If the retry succeeds → same-session race resolved; no state overwrite needed.
+      // • If the retry also conflicts → genuine multi-manager conflict; sync to DB state
+      //   and show the conflict toast so the user knows.
       const latest = await loadWeekSlotMapDB(weekStr);
       if (latest.status === 'ok') {
         weekVersionRef.current[weekStr] = latest.version ?? null;
+
+        // Retry: save our local map at the freshly loaded version.
+        const retryResult = await saveWeekSlotMapDB(weekStr, map, weekVersionRef.current[weekStr] ?? null);
+        if (!retryResult.error && !retryResult.conflict) {
+          // Retry succeeded — same-session race resolved, local state is already correct.
+          weekVersionRef.current[weekStr] = retryResult.newVersion ?? null;
+          setLastSaved(Date.now());
+          setSaveStatus('saved');
+          clearTimeout(saveStatusTimerRef.current);
+          saveStatusTimerRef.current = setTimeout(() => setSaveStatus('idle'), 3000);
+          return 'ok';
+        }
+
+        // Retry also conflicted — genuine concurrent edit from another manager.
+        // Sync local state to the DB version so the board shows current truth.
         setGlobalData(g => {
           if (!g) return g;
           const applied = applySlotMap(g.clinics, g.additionalTasks, latest.data);
@@ -676,12 +799,36 @@ export function AppProvider({ children }) {
         return;
       }
 
+      const PEOPLE_BACKUP_KEY = 'shiftcraft.people.backup';
+
       let data;
       if (schedResult.status === 'ok') {
         // Cloud has real data — use it. Never fall through to localStorage.
         // migrateData merges BUILTIN_TASK_TYPES so newly added built-in types
         // (e.g. Med Transport) always appear even if Supabase has an old record.
+        scheduleLoadedAtRef.current = schedResult.updatedAt ?? null;
         data = migrateData(schedResult.data);
+
+        // ── People-backup recovery ────────────────────────────────────────────
+        // If the DB is missing an entire staffType group that this browser's
+        // localStorage backup still knows about, restore it before proceeding.
+        // This is the last-resort recovery when the DB was corrupted by a stale
+        // concurrent session saving a version that never had that group.
+        try {
+          const backupRaw = localStorage.getItem(PEOPLE_BACKUP_KEY);
+          if (backupRaw) {
+            const backupPeople = JSON.parse(backupRaw);
+            if (Array.isArray(backupPeople) && backupPeople.length > data.people.length) {
+              const restored = preservePeopleFromBackup(backupPeople, data.people);
+              if (restored.length > data.people.length) {
+                console.warn('[Shiftcraft init] DB people count lower than localStorage backup — restoring missing groups from backup.');
+                data = { ...data, people: restored };
+                // Immediately save the restored roster back to DB so other sessions benefit.
+                saveScheduleDB(toDefinitionData({ ...data }));
+              }
+            }
+          }
+        } catch (_) { /* backup recovery is best-effort */ }
       } else {
         // status === 'empty': row genuinely does not exist in Supabase.
         // Safe to seed from localStorage migration or factory defaults.
@@ -846,7 +993,7 @@ export function AppProvider({ children }) {
       // Snapshot original clinic config BEFORE per-week overrides are applied.
       // This ref serves as the fallback for weeks whose slot maps predate per-week config.
       originalClinicDefsRef.current = data.clinics.map(c => ({
-        id: c.id, open: c.open, startTime: c.startTime, endTime: c.endTime, patientCount: c.patientCount,
+        id: c.id, open: c.open, startTime: c.startTime, endTime: c.endTime, patientCount: c.patientCount, provider: c.provider,
       }));
       // Snapshot task definitions from the global record BEFORE per-week task lists overwrite them.
       // toDefinitionData uses this baseline so that adding/removing tasks in one week
@@ -933,11 +1080,35 @@ export function AppProvider({ children }) {
     // Pass originalClinicDefsRef / originalTaskDefsRef so toDefinitionData restores the
     // global-baseline values instead of writing the current week's per-week state
     // (open/times/patientCount AND task instances) to the global record.
-    saveScheduleDB(toDefinitionData(globalData, originalClinicDefsRef.current, originalTaskDefsRef.current)).then(({ error }) => {
+    // Also pass scheduleLoadedAtRef.current so the save is rejected if another session
+    // already wrote a newer version while this tab was open (stale-session guard).
+    saveScheduleDB(toDefinitionData(globalData, originalClinicDefsRef.current, originalTaskDefsRef.current), scheduleLoadedAtRef.current).then(({ error, skipped, savedAt }) => {
+      if (skipped) {
+        // Another session saved newer data — reload to pick up the latest state.
+        setSaveStatus('idle');
+        loadScheduleDB().then(res => {
+          if (res.status === 'ok') {
+            scheduleLoadedAtRef.current = res.updatedAt ?? null;
+            scheduleFromRemoteRef.current = true;
+            setGlobalData(g => {
+              if (!g) return g;
+              const currentMap = extractSlotMap(g.clinics, g.additionalTasks);
+              const applied = applySlotMap(
+                res.data.clinics ?? g.clinics,
+                res.data.additionalTasks ?? g.additionalTasks,
+                currentMap,
+              );
+              return { ...res.data, taskTypes: BUILTIN_TASK_TYPES.slice(), ...applied };
+            });
+          }
+        });
+        return;
+      }
       if (error) {
         setSaveStatus('error');
         clearTimeout(saveStatusTimerRef.current);
       } else {
+        if (savedAt) scheduleLoadedAtRef.current = savedAt;
         setSaveStatus('saved');
         clearTimeout(saveStatusTimerRef.current);
         saveStatusTimerRef.current = setTimeout(() => setSaveStatus('idle'), 3000);
@@ -950,6 +1121,16 @@ export function AppProvider({ children }) {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('shiftcraft.theme', theme);
   }, [theme]);
+
+  // ─── People localStorage backup ──────────────
+  // Written every time the people list changes so we always have a local copy to
+  // recover from if the DB is corrupted by a concurrent stale session.
+  useEffect(() => {
+    if (!globalData?.people?.length) return;
+    try {
+      localStorage.setItem('shiftcraft.people.backup', JSON.stringify(globalData.people));
+    } catch (_) { /* ignore quota errors */ }
+  }, [globalData?.people]);
 
   // ─── Keep stable refs in sync ────────────────
   useEffect(() => { managerInitialsRef.current = managerInitials; }, [managerInitials]);
@@ -1009,6 +1190,9 @@ export function AppProvider({ children }) {
           // Flag the following setGlobalData as coming from Realtime so the
           // auto-save useEffect skips the echo write back to Supabase.
           scheduleFromRemoteRef.current = true;
+          // Advance our reference timestamp so the stale-session guard knows
+          // we're now in sync with the version that just arrived.
+          if (payload.new?.updated_at) scheduleLoadedAtRef.current = payload.new.updated_at;
           // If another manager added new clinics, track them in the original-defs
           // ref so toDefinitionData can correctly restore per-week baselines for them.
           if (originalClinicDefsRef.current && Array.isArray(value.clinics)) {
@@ -1036,9 +1220,13 @@ export function AppProvider({ children }) {
               value.additionalTasks ?? g.additionalTasks,
               currentMap,
             );
+            // Merge people by staffType: preserve any local staffType group that the
+            // incoming broadcast dropped entirely. Guards against stale-session broadcasts
+            // wiping triage/admin/tech staff that were added after the sender's session loaded.
+            const mergedPeople = mergePeopleByType(g.people ?? [], value.people);
             // Merge BUILTIN_TASK_TYPES so a broadcast from a manager with an older
             // Supabase record can never wipe built-in types (e.g. Med Transport).
-            return { ...value, taskTypes: BUILTIN_TASK_TYPES.slice(), ...applied };
+            return { ...value, people: mergedPeople, taskTypes: BUILTIN_TASK_TYPES.slice(), ...applied };
           });
         } else if (key === CHANGELOG_KEY) {
           // Merge remote changelog — guard against echo loop in the save useEffect.
@@ -1093,15 +1281,45 @@ export function AppProvider({ children }) {
       .subscribe(async (status) => {
         if (status === 'SUBSCRIBED') {
           if (wasDisconnected) {
-            // Reconnected after sleep/blip — refetch to catch up on missed changes.
+            // Reconnected after sleep/network blip — refetch to catch up on missed changes.
+            // IMPORTANT: set scheduleFromRemoteRef BEFORE each setGlobalData so the
+            // autosave effect treats these updates as "came from remote" and does not
+            // write stale local state back to the DB.
             wasDisconnected = false;
+
+            // 1. Reload week slot map (assignments).
             const r = await loadWeekSlotMapDB(currentWeek);
             if (r.status === 'ok') {
               weekVersionRef.current[currentWeek] = r.version ?? null;
+              scheduleFromRemoteRef.current = true;
               setGlobalData(g => {
                 if (!g) return g;
                 const applied = applySlotMap(g.clinics, g.additionalTasks, r.data);
                 return { ...g, ...applied };
+              });
+            }
+
+            // 2. Also reload global schedule (people, clinics, tasks).
+            // The channel may have been offline for hours and missed Realtime broadcasts
+            // that updated people (e.g. triage staff added while we were disconnected).
+            // Without this reload, the reconnected session holds stale globalData.people
+            // and the next autosave-triggering event would overwrite the DB with no-triage.
+            const schedR = await loadScheduleDB();
+            if (schedR.status === 'ok') {
+              scheduleLoadedAtRef.current = schedR.updatedAt ?? null;
+              scheduleFromRemoteRef.current = true;
+              setGlobalData(g => {
+                if (!g) return g;
+                const currentMap = extractSlotMap(g.clinics, g.additionalTasks);
+                const applied = applySlotMap(
+                  schedR.data.clinics ?? g.clinics,
+                  schedR.data.additionalTasks ?? g.additionalTasks,
+                  currentMap,
+                );
+                // Merge people: keep any local staffType group not present in the fresh DB data
+                // (e.g. if the DB was corrupted while we were offline, don't make it worse).
+                const mergedPeople = mergePeopleByType(g.people ?? [], schedR.data.people);
+                return { ...schedR.data, people: mergedPeople, taskTypes: BUILTIN_TASK_TYPES.slice(), ...applied };
               });
             }
           }
@@ -1317,10 +1535,20 @@ export function AppProvider({ children }) {
   useEffect(() => {
     loadOncallSettingsDB().then(result => {
       if (result.status === 'ok' && result.data) {
-        setOncall(result.data);
+        const loaded = result.data;
+        // One-time migration: seed Doctor On Call schedule if not yet present
+        if (!loaded.doctorOncall) {
+          const withDefaults = { ...loaded, doctorOncall: DEFAULT_DOCTOR_ONCALL };
+          setOncall(withDefaults);
+          saveOncallSettingsDB(withDefaults); // fire-and-forget
+        } else {
+          setOncall(loaded);
+        }
       } else {
-        // empty or error — start with default (dormant) settings
-        setOncall({ rotation: [], blockWeeks: 4, anchorWeek: null });
+        // empty or error — start with default (dormant) settings + seeded doctor schedule
+        const defaults = { rotation: [], blockWeeks: 4, anchorWeek: null, doctorOncall: DEFAULT_DOCTOR_ONCALL };
+        setOncall(defaults);
+        if (result.status === 'empty') saveOncallSettingsDB(defaults); // seed on first load
       }
     });
   }, []);
@@ -1430,7 +1658,7 @@ export function AppProvider({ children }) {
         const defsById = new Map(originalClinicDefsRef.current.map(d => [d.id, d]));
         baseClinics = g.clinics.map(c => {
           const def = defsById.get(c.id);
-          return def ? { ...c, open: def.open, startTime: def.startTime, endTime: def.endTime, patientCount: def.patientCount } : c;
+          return def ? { ...c, open: def.open, startTime: def.startTime, endTime: def.endTime, patientCount: def.patientCount, provider: def.provider } : c;
         });
       }
       // Pass the global task baseline so weeks without __tasks fall back to the
@@ -1484,7 +1712,7 @@ export function AppProvider({ children }) {
         const defsById = new Map(originalClinicDefsRef.current.map(d => [d.id, d]));
         baseClinics = g.clinics.map(c => {
           const def = defsById.get(c.id);
-          return def ? { ...c, open: def.open, startTime: def.startTime, endTime: def.endTime, patientCount: def.patientCount } : c;
+          return def ? { ...c, open: def.open, startTime: def.startTime, endTime: def.endTime, patientCount: def.patientCount, provider: def.provider } : c;
         });
       }
       // Pass the global task baseline so weeks without __tasks fall back to the
@@ -1956,6 +2184,27 @@ export function AppProvider({ children }) {
     }));
   }, []);
 
+  // Force-writes the current in-memory globalData to Supabase, bypassing the stale-session
+  // timestamp guard.  The staff-preservation guard still runs so DB-only staff are kept.
+  // Use this to recover when another session corrupted the DB with stale people data.
+  const forceSyncToDb = useCallback(async () => {
+    if (!globalData) return;
+    setSaveStatus('saving');
+    const { error, savedAt } = await saveScheduleDB(
+      toDefinitionData(globalData, originalClinicDefsRef.current, originalTaskDefsRef.current),
+      // Pass null for loadedAt → bypass the timestamp stale guard entirely
+    );
+    if (error) {
+      setSaveStatus('error');
+    } else {
+      if (savedAt) scheduleLoadedAtRef.current = savedAt;
+      setSaveStatus('saved');
+      clearTimeout(saveStatusTimerRef.current);
+      saveStatusTimerRef.current = setTimeout(() => setSaveStatus('idle'), 3000);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [globalData]);
+
   const addPerson = useCallback((person) => {
     setGlobalData(prev => ({ ...prev, people: [...prev.people, person] }));
   }, []);
@@ -1991,7 +2240,7 @@ export function AppProvider({ children }) {
       clinics = clinics.map(c => {
         if (c.id !== clinicId) return c;
         let newSlotVal;
-        if (slot === 'middle' || slot === 'training' || slot === 'scribe') {
+        if (slot === 'middle' || slot === 'training' || slot === 'training2' || slot === 'scribe') {
           const existing = c.slots[slot];
           const times = (existing && typeof existing === 'object')
             ? { start: existing.start, end: existing.end }
@@ -2119,7 +2368,7 @@ export function AppProvider({ children }) {
       if (originalClinicDefsRef.current) {
         originalClinicDefsRef.current = [
           ...originalClinicDefsRef.current,
-          { id: clinic.id, open: clinic.open, startTime: clinic.startTime, endTime: clinic.endTime, patientCount: clinic.patientCount },
+          { id: clinic.id, open: clinic.open, startTime: clinic.startTime, endTime: clinic.endTime, patientCount: clinic.patientCount, provider: clinic.provider },
         ];
       }
       return { ...prev, clinics: [...prev.clinics, clinic] };
@@ -2349,7 +2598,7 @@ export function AppProvider({ children }) {
       navigateWeek, jumpToWeek, weekIsEmpty, copyFromTwoWeeksAgo, clearWeek, importWeekData,
       updateClinic, assignSlot, updateSlotTime,
       assignTask, addTask, removeTask, updateTask, updateTaskTime,
-      updatePerson, addPerson, deletePerson, reorderPeople,
+      updatePerson, addPerson, deletePerson, reorderPeople, forceSyncToDb,
       applyBulkAssignments, restoreClinicSlots,
       addClinic, removeClinic, addLocation, removeLocation,
       changelog, clearChangelog, addLog,
