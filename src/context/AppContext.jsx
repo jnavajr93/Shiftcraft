@@ -508,6 +508,23 @@ function runMigrations(data) {
     try { localStorage.setItem('shiftcraft.migration.yadi_roles_v1', '1'); } catch { /* ignore */ }
   }
 
+  // ── Migration: yadi_oncall_v1 ──────────────────
+  // Restore 'On Call' role to Yadi. The yadi_roles_v1 migration above stripped all
+  // roles except 'Opener', which caused Yadi to be auto-removed from the on-call
+  // rotation (OnCallManager only shows people with the 'On Call' role).
+  if (!localStorage.getItem('shiftcraft.migration.yadi_oncall_v1')) {
+    d = {
+      ...d,
+      people: d.people.map(p =>
+        p.id === 'yadi'
+          ? { ...p, roles: [...new Set([...(p.roles ?? []), 'On Call'])] }
+          : p
+      ),
+    };
+    dirty = true;
+    try { localStorage.setItem('shiftcraft.migration.yadi_oncall_v1', '1'); } catch { /* ignore */ }
+  }
+
   // ── Migration: drb_config_v1 ──────────────────
   // Force Dr. B provider config to correct slot rules in Supabase.
   // An earlier migration run may have applied DEFAULT_RULES (with closing in requiredSlots
@@ -1385,8 +1402,13 @@ export function AppProvider({ children }) {
       clearTimeout(saveStatusTimerRef.current);
       return { error };
     }
-    // realtime will update state; set optimistically too for instant feedback
-    setAbsences(prev => [...prev, data].sort((a, b) => a.start_date.localeCompare(b.start_date)));
+    // realtime will update state; set optimistically too for instant feedback.
+    // Guard against duplicate: if the realtime event arrived first and already
+    // added this row, skip the optimistic add (same dedup logic as the realtime handler).
+    setAbsences(prev => {
+      if (prev.some(a => a.id === data.id)) return prev;
+      return [...prev, data].sort((a, b) => a.start_date.localeCompare(b.start_date));
+    });
     return { error: null, data };
   }, []);
 
@@ -1535,7 +1557,17 @@ export function AppProvider({ children }) {
   useEffect(() => {
     loadOncallSettingsDB().then(result => {
       if (result.status === 'ok' && result.data) {
-        const loaded = result.data;
+        let loaded = result.data;
+
+        // One-time migration: fix rotation order — restore Yadi at pos 0,
+        // swap Alondra/Lizbeth. Anchor: 07/20/2026 = ISO week 2026-W30.
+        if (!localStorage.getItem('shiftcraft.migration.oncall_rotation_v1')) {
+          const TARGET_ROTATION = ['Yadi', 'Itzel', 'Alondra', 'Lizbeth', 'Jocelyn', 'Jaron'];
+          loaded = { ...loaded, rotation: TARGET_ROTATION, blockWeeks: 4, anchorWeek: '2026-W30' };
+          saveOncallSettingsDB(loaded); // fire-and-forget
+          try { localStorage.setItem('shiftcraft.migration.oncall_rotation_v1', '1'); } catch { /* ignore */ }
+        }
+
         // One-time migration: seed Doctor On Call schedule if not yet present
         if (!loaded.doctorOncall) {
           const withDefaults = { ...loaded, doctorOncall: DEFAULT_DOCTOR_ONCALL };
@@ -1880,7 +1912,36 @@ export function AppProvider({ children }) {
     if (!globalData) return;
     const prevData = globalData;
     const prev = globalData.clinics.find(c => c.id === clinicId);
-    const clinics = globalData.clinics.map(c => c.id === clinicId ? { ...c, ...changes } : c);
+
+    // When provider changes and the FD mode switches (split ↔ single), migrate the
+    // assigned person to the new active slot so they don't silently disappear.
+    //   split  = openingFrontDesk + closingFrontDesk  (Dr. A all days; Dr. R Mon/Fri)
+    //   single = frontDesk                             (everyone else)
+    let resolvedChanges = changes;
+    if (prev && 'provider' in changes) {
+      const oldActiveFD = getActiveFDSlots(prev);
+      const newActiveFD = getActiveFDSlots({ ...prev, ...changes });
+      const oldIsSplit  = oldActiveFD.includes('openingFrontDesk');
+      const newIsSplit  = newActiveFD.includes('openingFrontDesk');
+      if (oldIsSplit !== newIsSplit) {
+        const slots = { ...(prev.slots ?? {}) };
+        if (oldIsSplit && !newIsSplit) {
+          // Split → single: prefer the closingFrontDesk person, fall back to openingFrontDesk
+          const pid = getSlotPersonId(slots.closingFrontDesk) ?? getSlotPersonId(slots.openingFrontDesk);
+          slots.frontDesk        = pid ?? null;
+          slots.openingFrontDesk = null;
+          slots.closingFrontDesk = null;
+        } else {
+          // Single → split: put frontDesk person into closingFrontDesk (longer shift, more like a full-day FD)
+          const pid = getSlotPersonId(slots.frontDesk);
+          slots.closingFrontDesk = pid ?? null;
+          slots.frontDesk        = null;
+        }
+        resolvedChanges = { ...changes, slots };
+      }
+    }
+
+    const clinics = globalData.clinics.map(c => c.id === clinicId ? { ...c, ...resolvedChanges } : c);
     const map = extractSlotMap(clinics, globalData.additionalTasks);
     setGlobalData(p => ({ ...p, clinics }));
     // Log open/close toggles
@@ -1946,7 +2007,9 @@ export function AppProvider({ children }) {
         // Remove any same-name record from every slot in same-day non-OBS clinics
         const newSlots = { ...c.slots };
         let changed = false;
+        const FD_SLOTS = new Set(['frontDesk', 'openingFrontDesk', 'closingFrontDesk']);
         for (const [st, sv] of Object.entries(newSlots)) {
+          if (FD_SLOTS.has(st)) continue; // never auto-remove front desk via OBS precedence
           if (!samePersonIds.has(getSlotPersonId(sv))) continue;
           if (typeof sv === 'object' && sv !== null) {
             newSlots[st] = { ...sv, personId: null };

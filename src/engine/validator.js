@@ -1,4 +1,5 @@
 import { slotEffectiveRange, rangesOverlap, getRenderedSlotEntries, getSlotPersonId, getBoardClinics } from '../data/seed.js';
+import { accommodationConflictsSlot } from '../utils/absenceUtils.js';
 
 /**
  * Post-generation schedule validation.
@@ -63,35 +64,23 @@ export function validateAndRepairAssignments(assignments, clinics, people) {
     for (const entries of Object.values(dayMap)) {
       if (entries.length <= 1) continue;
 
-      const obsEntries    = entries.filter(e => e.isObs);
-      const nonObsEntries = entries.filter(e => !e.isObs);
-
-      if (obsEntries.length > 0) {
-        // Rule 1: OBS wins — drop all non-OBS assignments regardless of time.
-        for (const e of nonObsEntries) {
-          dropKeys.add(`${e.a.clinicId}:${e.a.slot}`);
-          dropped.push({ personId: e.a.personId, clinicId: e.a.clinicId, slot: e.a.slot, day: e.day, location: e.location });
+      // All slot types (including OBS) are kept if they don't overlap in time.
+      // Pairwise overlap check: keep earlier, drop later on time conflict.
+      const toDrop = new Set();
+      for (let i = 0; i < entries.length; i++) {
+        if (toDrop.has(i)) continue;
+        for (let j = i + 1; j < entries.length; j++) {
+          if (toDrop.has(j)) continue;
+          const ei = entries[i];
+          const ej = entries[j];
+          const overlaps = ei.start < ej.end && ej.start < ei.end;
+          if (overlaps) toDrop.add(j);
         }
-      } else {
-        // Rules 2 & 3: check pairwise time overlaps among non-OBS assignments.
-        // Two assignments that do NOT overlap in time are both legal (split-day).
-        // Two assignments that DO overlap in time: keep the earlier-appearing one.
-        const toDrop = new Set();
-        for (let i = 0; i < nonObsEntries.length; i++) {
-          if (toDrop.has(i)) continue;
-          for (let j = i + 1; j < nonObsEntries.length; j++) {
-            if (toDrop.has(j)) continue;
-            const ei = nonObsEntries[i];
-            const ej = nonObsEntries[j];
-            const overlaps = ei.start < ej.end && ej.start < ei.end;
-            if (overlaps) toDrop.add(j); // keep i, drop j
-          }
-        }
-        for (const j of toDrop) {
-          const e = nonObsEntries[j];
-          dropKeys.add(`${e.a.clinicId}:${e.a.slot}`);
-          dropped.push({ personId: e.a.personId, clinicId: e.a.clinicId, slot: e.a.slot, day: e.day, location: e.location });
-        }
+      }
+      for (const j of toDrop) {
+        const e = entries[j];
+        dropKeys.add(`${e.a.clinicId}:${e.a.slot}`);
+        dropped.push({ personId: e.a.personId, clinicId: e.a.clinicId, slot: e.a.slot, day: e.day, location: e.location });
       }
     }
   }
@@ -283,36 +272,22 @@ export function findBoardConflicts(clinics, people) {
   const seen = new Set();
   for (const entries of byPersonDay.values()) {
     if (entries.length <= 1) continue;
-    const obsEntries    = entries.filter(e => e.isObs);
-    const nonObsEntries = entries.filter(e => !e.isObs);
-    if (obsEntries.length > 0 && nonObsEntries.length > 0) {
-      for (const e of nonObsEntries) {
-        const key = `${e.clinicId}:${e.slotType}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        violations.push({
-          label: `${e.personName} — OBS conflict on ${e.clinic.day}: also assigned ${e.slotType} @ ${e.clinic.location}`,
-          clinicId: e.clinicId,
-          personName: e.personName,
-        });
-      }
-    } else {
-      for (let i = 0; i < nonObsEntries.length; i++) {
-        for (let j = i + 1; j < nonObsEntries.length; j++) {
-          const ei = nonObsEntries[i];
-          const ej = nonObsEntries[j];
-          const ri = slotEffectiveRange(ei.slotType, ei.clinic);
-          const rj = slotEffectiveRange(ej.slotType, ej.clinic);
-          if (rangesOverlap(ri, rj)) {
-            const key = `${ei.clinicId}:${ei.slotType}`;
-            if (!seen.has(key)) {
-              seen.add(key);
-              violations.push({
-                label: `${ei.personName} — overlap on ${ei.clinic.day}: ${ei.slotType} @ ${ei.clinic.location} conflicts with ${ej.slotType} @ ${ej.clinic.location}`,
-                clinicId: ei.clinicId,
-                personName: ei.personName,
-              });
-            }
+    // All slot types (including OBS) conflict only if their effective time ranges overlap.
+    for (let i = 0; i < entries.length; i++) {
+      for (let j = i + 1; j < entries.length; j++) {
+        const ei = entries[i];
+        const ej = entries[j];
+        const ri = slotEffectiveRange(ei.slotType, ei.clinic);
+        const rj = slotEffectiveRange(ej.slotType, ej.clinic);
+        if (rangesOverlap(ri, rj)) {
+          const key = `${ei.clinicId}:${ei.slotType}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            violations.push({
+              label: `${ei.personName} — overlap on ${ei.clinic.day}: ${ei.slotType} @ ${ei.clinic.location} conflicts with ${ej.slotType} @ ${ej.clinic.location}`,
+              clinicId: ei.clinicId,
+              personName: ei.personName,
+            });
           }
         }
       }
@@ -358,6 +333,26 @@ export function findAbsenceViolations(clinics, people, absences, weekMonday) {
       );
 
       for (const absence of matching) {
+        // Tardy and last-minute callout are informational records only — they don't
+        // block scheduling or posting (the person is still expected to work).
+        if (absence.type === 'Tardy' || absence.type === 'Callout') continue;
+
+        // Request entries are non-blocking unless the slot times conflict with the
+        // accommodation window (late start / early leave). Accommodation is stored
+        // in absence.note as __req__:START:END — not in partial_start/partial_end.
+        if (absence.type === 'Request') {
+          const slotRange = slotEffectiveRange(slotType, c);
+          if (accommodationConflictsSlot(absence, slotRange.start, slotRange.end)) {
+            violations.push({
+              label: `${person.name} — ${c.day} @ ${c.location}: shift time conflicts with accommodation request`,
+              clinicId: c.id,
+              personName: person.name,
+            });
+            seen.add(violKey);
+          }
+          continue;
+        }
+
         let blocked = false;
         // After the Partial→Approved merge, detect partial-day absences by the presence
         // of partial_start/partial_end, not by the type string.  Full-day absences
