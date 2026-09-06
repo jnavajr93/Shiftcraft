@@ -1,6 +1,6 @@
 export const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
 export const ROLES = ['Scribe', 'Opener', 'Middle', 'Closing', 'Training', 'Pre-Op/PACU', 'Sterile Processing', 'Circulator', 'Scrub Tech'];
-export const SLOT_TYPES = ['openingFrontDesk', 'closingFrontDesk', 'frontDesk', 'scribe', 'opener', 'closing', 'middle', 'training'];
+export const SLOT_TYPES = ['openingFrontDesk', 'closingFrontDesk', 'frontDesk', 'scribe', 'opener', 'opener2', 'closing', 'closing2', 'middle', 'training', 'training2'];
 
 export const SLOT_DISPLAY_LABELS = {
   openingFrontDesk: 'Open FD',
@@ -8,9 +8,17 @@ export const SLOT_DISPLAY_LABELS = {
   frontDesk: 'Front Desk',
   scribe: 'Scribe',
   opener: 'Opener',
+  opener2: 'Opener #2',
   closing: 'Closing',
+  closing2: 'Closing #2',
   middle: 'Middle',
   training: 'Training',
+  training2: 'Training',
+  preop: 'Pre-Op/PACU',
+  preop2: 'Pre-Op/PACU',
+  sterile: 'Sterile Processing',
+  circulator: 'Circulator',
+  scrub: 'Scrub Tech',
 };
 export const OBS_SLOT_TYPES = ['preop', 'preop2', 'sterile', 'circulator', 'scrub'];
 export const EMPLOYMENT_TYPES = ['Full-time', 'Part-time', 'PRN'];
@@ -105,9 +113,11 @@ export function getSlotTimeLabel(clinic, slotType) {
   switch (slotType) {
     case 'scribe':           return null;
     case 'openingFrontDesk':
-    case 'opener':           return `Open – ${minutesToTime(Math.min(1020, endTime))}`;
+    case 'opener':
+    case 'opener2':          return `Open – ${minutesToTime(Math.min(1020, endTime))}`;
     case 'closingFrontDesk':
-    case 'closing':          return `${minutesToTime(Math.max(540, startTime))} – ~Close`;
+    case 'closing':
+    case 'closing2':         return `${minutesToTime(Math.max(540, startTime))} – ~Close`;
     case 'frontDesk':        return null; // shows via time editor row
     default:                 return null;
   }
@@ -219,7 +229,8 @@ function rawSlotHours(clinic, slotType) {
       const sv = clinic.slots?.closing;
       const obj = (sv && typeof sv === 'object') ? sv : {};
       const s = obj.start != null ? obj.start : Math.max(540, startTime);
-      const e = obj.end   != null ? obj.end   : (endTime + 75);
+      // 'close' sentinel means "clinic end + 75 min buffer" (same as null default)
+      const e = (obj.end == null || obj.end === 'close') ? (endTime + 75) : obj.end;
       return (e - s) / 60;
     }
     case 'middle': {
@@ -263,15 +274,15 @@ export function calcSlotHours(clinic, slotType) {
 
 /**
  * Returns the FD slot keys actually rendered on the board card for this clinic.
- * Dr. R Mon/Fri → openingFrontDesk + closingFrontDesk; all others → frontDesk.
+ * Dr. R Mon/Fri + Dr. A (all days) → openingFrontDesk + closingFrontDesk; all others → frontDesk.
  * Used by the overlay, hours bar, and AI generation so they all agree on which
  * slots are visible — any other FD slot on the same clinic object is hidden data.
  */
 export function getActiveFDSlots(clinic) {
   if (!clinic) return [];
-  const isDrRMonFri = clinic.provider === 'Dr. R' &&
-    (clinic.day === 'Mon' || clinic.day === 'Fri');
-  return isDrRMonFri ? ['openingFrontDesk', 'closingFrontDesk'] : ['frontDesk'];
+  const useSplitFD = (clinic.provider === 'Dr. R' && (clinic.day === 'Mon' || clinic.day === 'Fri'))
+    || (clinic.provider === 'Dr. A' && clinic.location !== 'Chandler');
+  return useSplitFD ? ['openingFrontDesk', 'closingFrontDesk'] : ['frontDesk'];
 }
 
 const ALL_FD_SLOT_KEYS = new Set(['openingFrontDesk', 'closingFrontDesk', 'frontDesk']);
@@ -293,23 +304,33 @@ export function getRenderedSlotEntries(clinic) {
     return Object.entries(clinic.slots ?? {}).filter(([k]) => OBS_SLOT_TYPES.includes(k));
   }
   const activeFD = new Set(getActiveFDSlots(clinic));
-  return Object.entries(clinic.slots ?? {}).filter(([k]) =>
-    !ALL_FD_SLOT_KEYS.has(k) || activeFD.has(k)
-  );
+  // opener2/closing2 only active on Scottsdale Friday clinics
+  const isScottsdaleFri = clinic.location === 'Scottsdale' && clinic.day === 'Fri';
+  return Object.entries(clinic.slots ?? {}).filter(([k]) => {
+    if (k === 'opener2' || k === 'closing2') return isScottsdaleFri;
+    return !ALL_FD_SLOT_KEYS.has(k) || activeFD.has(k);
+  });
 }
 
 /**
- * Returns the same subset of clinics the board renders:
- * the first clinic per (location, day) in array order.
- * Shadow clinics (same location+day, later in the array) are excluded.
+ * Returns the subset of clinics the board renders.
+ * Rules:
+ *   - The first clinic per (location, day) always appears (primary slot).
+ *   - Additional clinics at the same location+day (shadow clinics) appear
+ *     only when they are open for the week — this lets managers open a
+ *     second session (e.g. Dr. A Chandler PM alongside Dr. R Chandler AM)
+ *     on specific weeks without any permanent structural change.
+ *   - Closed shadow clinics remain hidden.
  */
 export function getBoardClinics(clinics) {
-  const seen = new Set();
+  const firstByKey = new Map();
+  for (const c of clinics) {
+    const key = `${c.location}:${c.day}`;
+    if (!firstByKey.has(key)) firstByKey.set(key, c);
+  }
   return clinics.filter(c => {
     const key = `${c.location}:${c.day}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
+    return firstByKey.get(key) === c || c.open; // primary always shows; shadow only when open
   });
 }
 
@@ -374,8 +395,10 @@ export function getAssignmentsForPerson(nameKey, day, people, clinics) {
 export function roleBufferRange(roleId, baseStart, baseEnd, providerName = '') {
   switch (roleId) {
     case 'scribe':           return { start: baseStart,               end: baseEnd + 75 };
-    case 'closing':          return { start: Math.max(540, baseStart), end: baseEnd + 75 };
-    case 'opener':           return { start: baseStart - 15,          end: baseEnd + 60 };
+    case 'closing':
+    case 'closing2':         return { start: Math.max(540, baseStart), end: baseEnd + 75 };
+    case 'opener':
+    case 'opener2':          return { start: baseStart - 15,          end: baseEnd + 60 };
     case 'openingFrontDesk': return { start: baseStart - 30,          end: 930 };
     case 'closingFrontDesk': return { start: 630,                     end: baseEnd + 90 };
     case 'frontDesk':        return { start: baseStart - 30,          end: baseEnd + 90 };
@@ -407,7 +430,7 @@ export function slotEffectiveRange(slot, clinic) {
 
   // End: per-slot override with 'close' semantic, then role default.
   let end;
-  if (slot === 'opener') {
+  if (slot === 'opener' || slot === 'opener2') {
     // null end = 'close' semantic for opener (old saves stored null; new saves store 'close')
     end = (ce == null || ce === 'close') ? defaults.end : ce;
   } else if (ce === 'close') {
@@ -436,7 +459,8 @@ export function calcPersonWeeklyHours(personId, clinics, additionalTasks) {
     // so stale assignments in hidden slots never inflate the hours ring.
     for (const [slotType, slotVal] of getRenderedSlotEntries(clinic)) {
       if (getSlotPersonId(slotVal) === personId) {
-        total += calcSlotHours(clinic, slotType);
+        const h = calcSlotHours(clinic, slotType);
+        if (isFinite(h)) total += h;
       }
     }
   }
@@ -477,6 +501,9 @@ export function migratePerson(p) {
     availabilityWindows: p.availabilityWindows ?? {},
     accommodations: p.accommodations ?? [],
     targetHours: p.targetHours ?? 40,
+    ...(p.shiftStart != null ? { shiftStart: p.shiftStart } : {}),
+    ...(p.shiftEnd   != null ? { shiftEnd:   p.shiftEnd   } : {}),
+    ...(p.linkedPersonId != null ? { linkedPersonId: p.linkedPersonId } : {}),
   };
 }
 

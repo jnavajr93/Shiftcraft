@@ -3,6 +3,44 @@ import { supabase } from '../supabase'
 export const SCHEDULE_KEY = 'shiftcraft_main'
 export const CHANGELOG_KEY = 'shiftcraft_changelog'
 
+// ─── People preservation helper ──────────────
+// For any staffType group (tech, admin, triage, …) that exists in the DB but is
+// completely absent from the incoming save, restore the DB version of that group.
+// This means a stale session can never silently wipe a group of staff it didn't know about.
+// Individual deletions within a group (e.g. removing one person out of three) still go
+// through normally — only a complete group disappearance (0 people) is blocked.
+function preserveStaffGroups(dbPeople, newPeople) {
+  if (!Array.isArray(dbPeople) || dbPeople.length === 0) return newPeople;
+  if (!Array.isArray(newPeople)) return dbPeople;
+
+  const newByType = new Map();
+  for (const p of newPeople) {
+    const t = p.staffType ?? 'tech';
+    if (!newByType.has(t)) newByType.set(t, []);
+    newByType.get(t).push(p);
+  }
+
+  const dbByType = new Map();
+  for (const p of dbPeople) {
+    const t = p.staffType ?? 'tech';
+    if (!dbByType.has(t)) dbByType.set(t, []);
+    dbByType.get(t).push(p);
+  }
+
+  let merged = [...newPeople];
+  for (const [type, dbGroup] of dbByType) {
+    const newGroup = newByType.get(type);
+    if (dbGroup.length > 0 && (!newGroup || newGroup.length === 0)) {
+      console.warn(
+        `[Shiftcraft] preserveStaffGroups: save would drop '${type}' group `
+        + `(${dbGroup.length} people) — restoring from DB.`
+      );
+      merged = [...merged, ...dbGroup];
+    }
+  }
+  return merged;
+}
+
 export function weekKey(weekStr) {
   return `shiftcraft_week_${weekStr}`
 }
@@ -15,18 +53,72 @@ export function weekKey(weekStr) {
 // NEVER treat 'error' the same as 'empty'. Only 'empty' is safe to seed/overwrite.
 
 // ─── Global schedule (clinic definitions, people, locations) ──
-export async function saveSchedule(data) {
+//
+// Guarded save: only writes if the DB row has NOT been updated since we last loaded it.
+// loadedAt = ISO string captured at init (or null for first-ever write).
+// If another session saved while we were open, DB updated_at > loadedAt → we skip the
+// write and return { skipped: true } so the caller knows the DB is already ahead of us.
+export async function saveSchedule(data, loadedAt = null, { allowClinicDeletion = false } = {}) {
+  // Always fetch the current DB row so we can:
+  //   a) apply the stale-session timestamp guard (when loadedAt is known)
+  //   b) apply the staff-preservation guard regardless of loadedAt
+  const { data: row, error: checkErr } = await supabase
+    .from('schedule_data')
+    .select('updated_at, value')
+    .eq('key', SCHEDULE_KEY)
+    .single();
+
+  if (checkErr && checkErr.code !== 'PGRST116') {
+    // PGRST116 = row not found (first-ever save) — safe to proceed.
+    // Any other error means we cannot verify freshness — fail closed.
+    console.warn('[Shiftcraft] saveSchedule aborted — could not verify updated_at:', checkErr.message);
+    return { error: null, skipped: true };
+  }
+
+  if (row) {
+    // Stale-session guard: only when we have a known loadedAt.
+    // Use Date.parse() for numeric comparison — string comparison is unreliable because
+    // Supabase may return timestamptz as "+00:00" while we write ".000Z".
+    if (loadedAt && row.updated_at && Date.parse(row.updated_at) > Date.parse(loadedAt)) {
+      console.warn('[Shiftcraft] saveSchedule skipped — DB is newer than our load time (stale-session guard).');
+      return { error: null, skipped: true };
+    }
+    // Staff preservation guard: always applied, even when loadedAt is null.
+    // Never let a save drop an entire staffType group that the DB currently has.
+    // This prevents a stale session (e.g. loaded before triage staff were added)
+    // from wiping a group it never knew about — on first load, migration saves, etc.
+    if (Array.isArray(row?.value?.people) && Array.isArray(data.people)) {
+      const mergedPeople = preserveStaffGroups(row.value.people, data.people);
+      if (mergedPeople.length !== data.people.length) {
+        data = { ...data, people: mergedPeople };
+      }
+    }
+    // Clinic preservation guard: always applied unless the caller explicitly allows deletion.
+    // Merges any clinic in the DB that is not in the incoming data — so a session that
+    // loaded before a shadow clinic was added can never accidentally wipe it on save.
+    // removeClinic passes allowClinicDeletion:true to bypass this so deletions actually stick.
+    if (!allowClinicDeletion && Array.isArray(row?.value?.clinics) && Array.isArray(data.clinics)) {
+      const incomingIds = new Set(data.clinics.map(c => c.id));
+      const dbOnlyClinics = row.value.clinics.filter(c => !incomingIds.has(c.id));
+      if (dbOnlyClinics.length > 0) {
+        console.warn('[Shiftcraft] saveSchedule: preserving', dbOnlyClinics.length, 'clinic(s) from DB not in local state:', dbOnlyClinics.map(c => `${c.provider} ${c.day} ${c.location}`).join(', '));
+        data = { ...data, clinics: [...data.clinics, ...dbOnlyClinics] };
+      }
+    }
+  }
+
+  const now = new Date().toISOString();
   const { error } = await supabase
     .from('schedule_data')
-    .upsert({ key: SCHEDULE_KEY, value: data, updated_at: new Date().toISOString() }, { onConflict: 'key' })
+    .upsert({ key: SCHEDULE_KEY, value: data, updated_at: now }, { onConflict: 'key' })
   if (error) console.error('[Shiftcraft] Save schedule error:', error)
-  return { error: error ?? null }
+  return { error: error ?? null, skipped: false, savedAt: now }
 }
 
 export async function loadSchedule() {
   const { data, error } = await supabase
     .from('schedule_data')
-    .select('value')
+    .select('value, updated_at')
     .eq('key', SCHEDULE_KEY)
     .single()
   if (error) {
@@ -36,7 +128,7 @@ export async function loadSchedule() {
     return { status: 'error', error }
   }
   if (!data?.value) return { status: 'empty' }
-  return { status: 'ok', data: data.value }
+  return { status: 'ok', data: data.value, updatedAt: data.updated_at ?? null }
 }
 
 // ─── Per-week slot maps ───────────────────────

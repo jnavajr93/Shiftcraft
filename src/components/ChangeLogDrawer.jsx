@@ -85,16 +85,22 @@ footer{margin-top:8px;font-size:7.5px;color:#666;display:flex;justify-content:sp
   if (win) { win.document.write(html); win.document.close(); }
 }
 
-export default function ChangeLogDrawer({ onClose }) {
+export default function ChangeLogDrawer({ onClose, filterCategory }) {
   const { changelog, clearChangelog, currentWeek, data, weekLabel } = useApp();
-  const groups = groupByDay(changelog);
+  // When filterCategory is set, only show entries tagged with that category.
+  const visibleLog = filterCategory
+    ? changelog.filter(e => e.category === filterCategory)
+    : changelog;
+  const groups = groupByDay(visibleLog);
   const [postedVersions, setPostedVersions] = useState([]);
 
   useEffect(() => {
+    // Only load posted snapshots in the full (unfiltered) drawer
+    if (filterCategory) return;
     fetchAllPostedSnapshots(weekKey(currentWeek)).then(res => {
       if (res.status === 'ok') setPostedVersions(res.data);
     });
-  }, [currentWeek]);
+  }, [currentWeek, filterCategory]);
 
   const weekMonday = mondayOfWeek(currentWeek);
 
@@ -120,16 +126,18 @@ export default function ChangeLogDrawer({ onClose }) {
     generatePrintWindow(data, weekLabel, weekMonday, snap.posted_by);
   };
 
+  const title = filterCategory === 'calendar' ? 'Calendar Change Log' : 'History';
+
   return (
     <div className="config-panel open" style={{ zIndex: 190 }}>
       <div className="config-panel-header">
-        <div style={{ fontWeight: 500 }}>History</div>
+        <div style={{ fontWeight: 500 }}>{title}</div>
         <button className="btn btn-icon" onClick={onClose}><X size={18} /></button>
       </div>
       <div className="config-panel-body" style={{ gap: 0, padding: 0 }}>
 
-        {/* Posted snapshots section */}
-        {postedVersions.length > 0 && (
+        {/* Posted snapshots section — only in full drawer */}
+        {!filterCategory && postedVersions.length > 0 && (
           <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
             <div className="day-group-header" style={{ marginBottom: 8 }}>Posted versions — {weekLabel}</div>
             {postedVersions.map(snap => (
@@ -161,7 +169,7 @@ export default function ChangeLogDrawer({ onClose }) {
 
         {/* Change log */}
         <div style={{ padding: '12px 16px', flex: 1, overflowY: 'auto' }}>
-          {changelog.length === 0 && (
+          {visibleLog.length === 0 && (
             <div style={{ color: 'var(--text-muted)', fontSize: 13, textAlign: 'center', padding: '24px 0' }}>
               No changes yet
             </div>
@@ -187,7 +195,7 @@ export default function ChangeLogDrawer({ onClose }) {
         </div>
 
       </div>
-      {changelog.length > 0 && (
+      {visibleLog.length > 0 && !filterCategory && (
         <div style={{ padding: 16, borderTop: '0.5px solid var(--border)', flexShrink: 0 }}>
           <button
             className="btn btn-danger"

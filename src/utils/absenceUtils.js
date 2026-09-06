@@ -5,12 +5,15 @@
  */
 
 const DAYS_LIST = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+const DAYS_FULL  = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
 // These types appear in the calendar/upcoming but do NOT block scheduling or slot assignment.
 const NON_BLOCKING = new Set(['DoctorOff', 'Research', 'Request']);
 
-/** Convert a day name + weekMonday Date to a 'YYYY-MM-DD' string. */
+/** Convert a day name + weekMonday Date to a 'YYYY-MM-DD' string.
+ *  Accepts both short ('Mon') and full ('Monday') day names. */
 export function dayToDateStr(dayName, weekMonday) {
-  const idx = DAYS_LIST.indexOf(dayName);
+  let idx = DAYS_LIST.indexOf(dayName);
+  if (idx < 0) idx = DAYS_FULL.indexOf(dayName);
   if (idx < 0) return null;
   const d = new Date(weekMonday);
   d.setUTCDate(weekMonday.getUTCDate() + idx);
@@ -49,6 +52,40 @@ export function absenceOverlapsSlot(absence, slotStart, slotEnd) {
 
   // Partial overlap: slotStart < absenceEnd AND slotEnd > absenceStart
   return sStart < aEnd && sEnd > aStart;
+}
+
+// ─── Request accommodation helpers ───────────────────────────────────────────
+
+/** Parse __req__:START:END note → {start, end} (minutes) or null. */
+export function decodeAccommodation(note) {
+  if (!note?.startsWith('__req__:')) return null;
+  const rest  = note.slice(8);
+  const colon = rest.indexOf(':');
+  if (colon < 0) return null;
+  const s = rest.slice(0, colon);
+  const e = rest.slice(colon + 1);
+  return { start: s ? parseInt(s, 10) : null, end: e ? parseInt(e, 10) : null };
+}
+
+/**
+ * True if a Request's accommodation time conflicts with [slotStart, slotEnd].
+ * Conflict = slot starts before late-start OR slot ends after early-leave.
+ */
+export function accommodationConflictsSlot(request, slotStart, slotEnd) {
+  const acc = decodeAccommodation(request.note);
+  if (!acc || (acc.start == null && acc.end == null)) return false;
+  if (acc.start != null && slotStart != null && slotStart < acc.start) return true;
+  if (acc.end   != null && slotEnd   != null && slotEnd   > acc.end)   return true;
+  return false;
+}
+
+/**
+ * Returns Request entries for a person+day whose accommodation time conflicts
+ * with the given slot time range. Returns [] when no conflict.
+ */
+export function getConflictingRequests(personKey, dayName, weekMonday, absences, slotStart, slotEnd) {
+  return getRequestsOnDay(personKey, dayName, weekMonday, absences)
+    .filter(r => accommodationConflictsSlot(r, slotStart, slotEnd));
 }
 
 /**
@@ -112,6 +149,13 @@ export function formatAbsenceIneligibleReason(absence) {
  */
 export function unavailableLabel(absence) {
   if (absence.type === 'Request') {
+    const acc = decodeAccommodation(absence.note);
+    if (acc) {
+      if (acc.start != null && acc.end != null)
+        return `Not Available Until ${minutesToTimeSimple(acc.start)} or After ${minutesToTimeSimple(acc.end)}`;
+      if (acc.start != null) return `Not Available Until After ${minutesToTimeSimple(acc.start)}`;
+      if (acc.end   != null) return `Not Available After ${minutesToTimeSimple(acc.end)}`;
+    }
     return absence.note ? `Request · ${absence.note}` : 'Request';
   }
   if (absence.partial_start == null && absence.partial_end == null) {

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { X, Trash2 } from 'lucide-react';
+import { useEffect, useState, useRef } from 'react';
+import { X, Trash2, CheckCircle } from 'lucide-react';
 import { useApp } from '../context/AppContext.jsx';
 import { minutesToTime } from '../data/seed.js';
 
@@ -41,16 +41,29 @@ function patientClass(n) {
   return n >= 68 ? 'red' : n >= 55 ? 'amber' : 'neutral';
 }
 
-export default function ClinicConfig({ clinicId, onClose }) {
-  const { data, updateClinic, removeClinic, addLog, managerInitials } = useApp();
+export default function ClinicConfig({ clinicId, onClose, isSetup = false }) {
+  const { data, updateClinic, updateClinicBaseline, removeClinic, addLog, managerInitials } = useApp();
   const clinic = data.clinics.find(c => c.id === clinicId);
   const [open, setIsOpen] = useState(true);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [savedFlash, setSavedFlash] = useState(false);
+  const savedTimerRef = useRef(null);
+  // Local draft for the provider field — only committed on blur to avoid running the
+  // split/non-split FD migration on every intermediate keystroke (e.g. typing "Dr. A"
+  // as part of a longer name would incorrectly wipe the front-desk assignment).
+  const [providerDraft, setProviderDraft] = useState(clinic?.provider ?? '');
 
   useEffect(() => {
     if (!clinic) return;
     setIsOpen(clinic.open);
+    setProviderDraft(clinic.provider ?? '');
   }, [clinicId]);
+
+  const triggerSaved = () => {
+    if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    setSavedFlash(true);
+    savedTimerRef.current = setTimeout(() => setSavedFlash(false), 2000);
+  };
 
   useEffect(() => {
     const handler = (e) => { if (e.key === 'Escape') onClose(); };
@@ -60,7 +73,13 @@ export default function ClinicConfig({ clinicId, onClose }) {
 
   if (!clinic) return null;
 
-  const set = (field, value) => updateClinic(clinicId, { [field]: value });
+  const set = (field, value) => {
+    updateClinic(clinicId, { [field]: value });
+    // In Setup context, also update the global baseline so the change persists
+    // to the global record and isn't reverted by toDefinitionData.
+    if (isSetup) updateClinicBaseline(clinicId, { [field]: value });
+    triggerSaved();
+  };
 
   const ptClass = patientClass(clinic.patientCount);
 
@@ -84,8 +103,13 @@ export default function ClinicConfig({ clinicId, onClose }) {
           <label className="form-label">Provider</label>
           <input
             className="form-input"
-            value={clinic.provider}
-            onChange={e => set('provider', e.target.value)}
+            value={providerDraft}
+            onChange={e => setProviderDraft(e.target.value)}
+            onBlur={e => {
+              const trimmed = e.target.value.trim();
+              if (trimmed && trimmed !== clinic.provider) set('provider', trimmed);
+              else setProviderDraft(clinic.provider ?? '');
+            }}
           />
         </div>
 
@@ -132,7 +156,19 @@ export default function ClinicConfig({ clinicId, onClose }) {
         </div>
       </div>
 
-      <div style={{ padding: 16, borderTop: '0.5px solid var(--border)', flexShrink: 0 }}>
+      <div style={{ padding: '12px 16px 8px', borderTop: '0.5px solid var(--border)', flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <button
+          className="btn btn-primary"
+          style={{
+            width: '100%', minHeight: 38, fontSize: 13,
+            background: savedFlash ? '#22c55e' : undefined,
+            borderColor: savedFlash ? '#22c55e' : undefined,
+            transition: 'background 0.25s, border-color 0.25s',
+          }}
+          onClick={triggerSaved}
+        >
+          {savedFlash ? <><CheckCircle size={14} /> Saved</> : <><CheckCircle size={14} /> Save</>}
+        </button>
         {confirmDelete ? (
           <div style={{ background: 'var(--red-bg)', border: '0.5px solid var(--red)', borderRadius: 'var(--radius)', padding: '10px 12px' }}>
             <div style={{ fontSize: 13, color: 'var(--text-primary)', marginBottom: 8 }}>

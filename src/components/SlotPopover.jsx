@@ -79,7 +79,10 @@ function lockedToProvider(entry) {
 }
 
 /** Returns reason why person can't fill this slot, or null if they can */
-function ineligibleReason(person, clinic, slotType, clinics, additionalTasks, allPeople, absences, weekMonday) {
+const SHORT_TO_LONG_DAY = { Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday', Fri: 'Friday' };
+const TRIAGE_ROLE_KEYS  = ['scanning','npCalls','phreesia','triageOverflow','npAttachments','lunch12Lunch','lunch12Coverage','lunch1Lunch','lunch1Coverage'];
+
+function ineligibleReason(person, clinic, slotType, clinics, additionalTasks, allPeople, absences, weekMonday, triageData) {
   // Absence calendar block
   const pKey = person.name.trim().toLowerCase();
   const slotTimes = slotEffectiveRange(slotType, clinic);
@@ -95,34 +98,37 @@ function ineligibleReason(person, clinic, slotType, clinics, additionalTasks, al
   const nameKey = person.name.trim().toLowerCase();
   const dayAssignments = getAssignmentsForPerson(nameKey, clinic.day, allPeople ?? [], clinics);
 
-  // OBS is always a full-day block (in both directions).
-  // Non-OBS assignments block only if their effective time ranges overlap.
-  const isObsTarget = clinic.location?.toLowerCase() === 'obs';
-  const targetRange = isObsTarget ? null : slotEffectiveRange(slotType, clinic);
+  // All assignments (including OBS) block only if their effective time ranges actually overlap.
+  // Split-day assignments (non-overlapping times) are legal across all slot types.
+  const targetRange = slotEffectiveRange(slotType, clinic);
 
   const blocking = dayAssignments.filter(a => {
     if (a.clinicId === clinic.id && a.slotType === slotType) return false; // same slot, skip
-    if (isObsTarget || a.isObs) return true; // OBS = day-level block in both directions
     return rangesOverlap(targetRange, slotEffectiveRange(a.slotType, a.clinic));
   });
 
   if (blocking.length > 0) {
     const b = blocking[0];
-    if (b.isObs) return 'Assigned to OBS this day';
-    if (isObsTarget) return 'Already assigned today';
     const br = slotEffectiveRange(b.slotType, b.clinic);
     const label = b.clinic.provider || b.clinic.location;
     return `Overlaps ${label} ${minutesToTime(br.start)}–${minutesToTime(br.end)}`;
   }
 
-  // Already assigned to an additional task on this day
+  // Already assigned to an additional task on this day — only block if times overlap.
+  // Tasks with no times set are treated as all-day and always conflict.
   const samePersonIds = new Set(
     (allPeople ?? []).filter(q => q.name.trim().toLowerCase() === nameKey).map(q => q.id)
   );
-  const taskAssigned = (additionalTasks ?? []).some(t =>
-    t.day === clinic.day && samePersonIds.has(t.assignedPersonId)
-  );
-  if (taskAssigned) return 'Already assigned today';
+  const conflictingTask = (additionalTasks ?? []).find(t => {
+    if (t.day !== clinic.day || !samePersonIds.has(t.assignedPersonId)) return false;
+    // No time on the task → treat as all-day conflict
+    if (t.start == null || t.end == null) return true;
+    // No time on the slot → treat as all-day conflict
+    if (slotTimes.start == null || slotTimes.end == null) return true;
+    const taskEnd = t.end === 'close' ? Infinity : t.end;
+    return slotTimes.start < taskEnd && t.start < slotTimes.end;
+  });
+  if (conflictingTask) return 'Task conflict';
 
   // Front desk slots have no role requirement — admin staff are eligible by staffType alone
   if (FD_SLOT_TYPES.has(slotType)) return null;
@@ -139,7 +145,9 @@ function ineligibleReason(person, clinic, slotType, clinics, additionalTasks, al
     const required = OBS_ROLE_FOR_SLOT[slotType];
     if (required && !person.roles.includes(required)) return 'Role not in their list';
   } else {
-    if (!person.roles.map(r => r.toLowerCase()).includes(slotType)) return 'Role not in their list';
+    // opener2/closing2 share the same role requirement as opener/closing
+    const roleKey = slotType === 'opener2' ? 'opener' : slotType === 'closing2' ? 'closing' : slotType;
+    if (!person.roles.map(r => r.toLowerCase()).includes(roleKey)) return 'Role not in their list';
   }
 
   // Location check
@@ -153,11 +161,29 @@ function ineligibleReason(person, clinic, slotType, clinics, additionalTasks, al
     if (win.endNoLater != null && clinic.endTime > win.endNoLater) return 'Ends too late for their window';
   }
 
+  // Cross-board check: if this person has a triage record already assigned on this day, block
+  if (triageData) {
+    const longDay = SHORT_TO_LONG_DAY[clinic.day];
+    if (longDay) {
+      const hasTriageRecord = (allPeople ?? []).some(p =>
+        p.staffType === 'triage' &&
+        p.name.trim().toLowerCase() === nameKey
+      );
+      if (hasTriageRecord) {
+        const dayData = triageData[longDay] ?? {};
+        const inTriage = TRIAGE_ROLE_KEYS.some(key =>
+          (dayData[key] ?? []).some(n => n.trim().toLowerCase() === nameKey)
+        );
+        if (inTriage) return 'Assigned to Triage this day';
+      }
+    }
+  }
+
   return null;
 }
 
 export default function SlotPopover({ clinic, slotType, currentPersonId, onAssign, onRemove, onClose, triggerRef }) {
-  const { data, absences, weekMonday } = useApp();
+  const { data, absences, weekMonday, triageData } = useApp();
   const { popoverStyle, contentRef } = usePortalPopover(triggerRef, onClose);
 
   useEffect(() => {
@@ -181,7 +207,7 @@ export default function SlotPopover({ clinic, slotType, currentPersonId, onAssig
     };
   }, [onClose]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const gradeOrder = { A: 0, B: 1, C: 2 };
+  const gradeOrder = { A: 0, B: 1, C: 2, T: 3 };
   const currentPerson = currentPersonId ? data.people.find(p => p.id === currentPersonId) : null;
 
   // Front desk slots → admin staff only. Clinical/OBS slots → tech staff only.
@@ -192,14 +218,18 @@ export default function SlotPopover({ clinic, slotType, currentPersonId, onAssig
 
   // Classify each person
   const classified = peopleForSlot.map(person => {
-    const reason = ineligibleReason(person, clinic, slotType, data.clinics, data.additionalTasks, data.people, absences, weekMonday);
+    const reason = ineligibleReason(person, clinic, slotType, data.clinics, data.additionalTasks, data.people, absences, weekMonday, triageData);
     return { person, eligible: !reason, reason };
   });
 
-  // Sort eligible by grade
+  // Sort eligible: grade A→B→C→T→ungraded, PRN always below all non-PRN
   const eligible = classified
     .filter(c => c.eligible)
-    .sort((a, b) => (gradeOrder[a.person.grade] ?? 3) - (gradeOrder[b.person.grade] ?? 3));
+    .sort((a, b) => {
+      const aPrn = a.person.employmentType === 'PRN' ? 10 : 0;
+      const bPrn = b.person.employmentType === 'PRN' ? 10 : 0;
+      return ((gradeOrder[a.person.grade] ?? 3) + aPrn) - ((gradeOrder[b.person.grade] ?? 3) + bPrn);
+    });
 
   const ineligible = classified.filter(c => !c.eligible);
 

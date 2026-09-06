@@ -1,7 +1,8 @@
-import { useState, useCallback, useMemo } from 'react';
-import { Pencil, AlertTriangle } from 'lucide-react';
-import { useApp } from '../context/AppContext.jsx';
-import { getConflictingRequests } from '../utils/absenceUtils.js';
+import { useState, useCallback, useMemo, useRef, useEffect, useLayoutEffect } from 'react';
+import { createPortal } from 'react-dom';
+import { Pencil, AlertTriangle, Trash2 } from 'lucide-react';
+import { useApp, isoWeek } from '../context/AppContext.jsx';
+import { getConflictingRequests, getAbsencesOnDay, getRequestsOnDay, unavailableLabel } from '../utils/absenceUtils.js';
 import { minutesToTime, getRenderedSlotEntries, getBoardClinics, getSlotPersonId } from '../data/seed.js';
 import { TimeRangePicker } from './TimeRangePicker.jsx';
 
@@ -35,6 +36,7 @@ const DAY_LABELS = { Monday: 'Mon', Tuesday: 'Tue', Wednesday: 'Wed', Thursday: 
 
 // ─── Triage roles ──────────────────────────────
 const ROLES = [
+  { key: 'pointOfContact', label: 'Point of Contact',             multi: false },
   { key: 'scanning',       label: 'Scanning / Sorting / Records', multi: false },
   { key: 'npCalls',        label: 'NP Calls',                     multi: false },
   { key: 'phreesia',       label: 'Phreesia',                     multi: false },
@@ -42,26 +44,35 @@ const ROLES = [
   { key: 'npAttachments',  label: 'NP Attachments',               multi: false },
 ];
 
-// Lunch: multi-person, no coverage concept
 const LUNCH_ROWS = [
-  { label: '12 PM', key: 'lunch12' },
-  { label: '1 PM',  key: 'lunch1'  },
+  { label: '(Lunch 12PM)', key: 'lunch12' },
+  { label: '(Lunch 1PM)',  key: 'lunch1'  },
 ];
 
-// ─── Admin (Non-Clinical) roles ────────────────
-const ADMIN_ROLES = [
+// ─── Surgery Scheduling roles ──────────────────
+const SURGERY_ROLES = [
   { key: 'surgeryScheduling', label: 'Surgery Scheduling', multi: true },
-  { key: 'admin',             label: 'Admin',              multi: true },
+];
+
+// ─── Admin slot roles (6 individual slots) ─────
+const ADMIN_SLOT_ROLES = [
+  { key: 'admin1', label: 'Admin', multi: false },
+  { key: 'admin2', label: 'Admin', multi: false },
+  { key: 'admin3', label: 'Admin', multi: false },
+  { key: 'admin4', label: 'Admin', multi: false },
+  { key: 'admin5', label: 'Admin', multi: false },
+  { key: 'admin6', label: 'Admin', multi: false },
 ];
 
 const EMPTY_DAY = () => ({
+  pointOfContact: [],
   scanning: [], npCalls: [], phreesia: [], triageOverflow: [], npAttachments: [],
   lunch12: [], lunch1: [],
 });
 
 const EMPTY_ADMIN_DAY = () => ({
   surgeryScheduling: [],
-  admin: [],
+  admin1: [], admin2: [], admin3: [], admin4: [], admin5: [], admin6: [],
 });
 
 function buildEmpty() {
@@ -86,31 +97,160 @@ function normalizeDay(dayData) {
 
 function normalizeAdminDay(dayData) {
   if (!dayData) return EMPTY_ADMIN_DAY();
-  return { ...EMPTY_ADMIN_DAY(), ...dayData };
+  const out = { ...EMPTY_ADMIN_DAY(), ...dayData };
+  // Migrate old flat 'admin' array → admin1..4 individual slots
+  if (Array.isArray(dayData.admin) && dayData.admin.length > 0) {
+    const old = dayData.admin;
+    if (!out.admin1?.length && old[0]) out.admin1 = [old[0]];
+    if (!out.admin2?.length && old[1]) out.admin2 = [old[1]];
+    if (!out.admin3?.length && old[2]) out.admin3 = [old[2]];
+    if (!out.admin4?.length && old[3]) out.admin4 = [old[3]];
+  }
+  return out;
 }
 
-// ─── Shared: person chip remove button ─────────
-const removeBtn = (onRemove) => (
-  <button
-    style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', fontSize: 14, lineHeight: 1, padding: '0 0 0 2px', display: 'flex', alignItems: 'center', flexShrink: 0 }}
-    onClick={(e) => { e.stopPropagation(); onRemove(); }}
-    title="Remove"
-  >×</button>
-);
+// ─── Portal picker hook — same pattern as SlotPopover ──
+function usePortalPicker(triggerRef, onClose) {
+  const contentRef = useRef(null);
+  const [style, setStyle] = useState({ position: 'fixed', top: -9999, left: -9999, visibility: 'hidden', zIndex: 1000 });
 
-// ─── Cell picker ───────────────────────────────
-function CellPicker({ people, current, onSelect, onClose }) {
-  const remaining = people.filter(p => !current.includes(p.name));
-  return (
-    <div className="triage-picker">
-      {remaining.map(p => (
-        <button key={p.id} className="triage-picker-item" onClick={() => onSelect(p.name)}>
-          <div className="triage-chip-dot" style={{ background: p.color ?? 'var(--text-muted)', flexShrink: 0 }} />
-          {p.name}
-        </button>
-      ))}
-      {remaining.length === 0 && <div className="triage-picker-empty">All assigned</div>}
-    </div>
+  useLayoutEffect(() => {
+    const trigger = triggerRef?.current;
+    const content = contentRef.current;
+    if (!trigger || !content) return;
+    const tr = trigger.getBoundingClientRect();
+    const pr = content.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const GAP = 4, EDGE = 8;
+    const spaceBelow = vh - tr.bottom - GAP;
+    const top = pr.height <= spaceBelow ? tr.bottom + GAP : Math.max(EDGE, tr.top - GAP - pr.height);
+    const left = Math.min(Math.max(EDGE, tr.left), vw - pr.width - EDGE);
+    setStyle({ position: 'fixed', top: Math.round(top), left: Math.round(left), visibility: 'visible', zIndex: 1000 });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const closeOnExternalScroll = (e) => {
+      if (contentRef.current?.contains(e.target)) return;
+      onClose();
+    };
+    window.addEventListener('scroll', closeOnExternalScroll, { capture: true, passive: true });
+    window.addEventListener('resize', onClose, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', closeOnExternalScroll, { capture: true });
+      window.removeEventListener('resize', onClose);
+    };
+  }, [onClose]);
+
+  useEffect(() => {
+    const handler = (e) => { if (contentRef.current?.contains(e.target)) return; onClose(); };
+    const keyHandler = (e) => { if (e.key === 'Escape') onClose(); };
+    const t = setTimeout(() => {
+      document.addEventListener('mousedown', handler);
+      document.addEventListener('touchstart', handler, { passive: true });
+      document.addEventListener('keydown', keyHandler);
+    }, 0);
+    return () => {
+      clearTimeout(t);
+      document.removeEventListener('mousedown', handler);
+      document.removeEventListener('touchstart', handler);
+      document.removeEventListener('keydown', keyHandler);
+    };
+  }, [onClose]);
+
+  return { style, contentRef };
+}
+
+// ─── Cell picker portal — matches SlotPopover UX ──
+function CellPickerPortal({ triggerRef, people, current, onSelect, onRemove, onClose, day, assignedElsewhere }) {
+  const { absences, weekMonday } = useApp();
+  const { style, contentRef } = usePortalPicker(triggerRef, onClose);
+
+  const assigned    = people.filter(p => current.includes(p.name));
+  const notAssigned = people.filter(p => !current.includes(p.name));
+
+  const available   = [];
+  const unavailable = [];
+  for (const p of notAssigned) {
+    // Already assigned to another slot today — show as unavailable
+    if (assignedElsewhere?.has(p.name)) {
+      unavailable.push({ person: p, reason: 'Already assigned today', isRequest: false });
+      continue;
+    }
+    const pKey = p.name.trim().toLowerCase();
+    const dayAbsences = getAbsencesOnDay(pKey, day, weekMonday, absences ?? []);
+    if (dayAbsences.length > 0) {
+      unavailable.push({ person: p, reason: unavailableLabel(dayAbsences[0]), isRequest: false });
+      continue;
+    }
+    const dayRequests = getRequestsOnDay(pKey, day, weekMonday, absences ?? []);
+    if (dayRequests.length > 0) {
+      unavailable.push({ person: p, reason: unavailableLabel(dayRequests[0]), isRequest: true });
+      continue;
+    }
+    available.push(p);
+  }
+
+  return createPortal(
+    <div ref={contentRef} className="popover" style={style} onClick={e => e.stopPropagation()}>
+      {assigned.length > 0 && (
+        <>
+          <div className="popover-section-label">Assigned</div>
+          {assigned.map(p => (
+            <div key={p.id} className="popover-item current-person">
+              <div className="dot" style={{ background: p.color ?? 'var(--text-muted)' }} />
+              <span style={{ flex: 1 }}>{p.name}</span>
+              {onRemove && (
+                <button
+                  className="btn btn-icon popover-remove"
+                  style={{ minHeight: 'unset', padding: '2px 4px', gap: 0 }}
+                  onClick={(e) => { e.stopPropagation(); onRemove(p.name); }}
+                  title="Remove"
+                >
+                  <Trash2 size={13} />
+                </button>
+              )}
+            </div>
+          ))}
+          {(available.length > 0 || unavailable.length > 0) && <div className="popover-divider" />}
+        </>
+      )}
+      {available.length > 0 && (
+        <>
+          <div className="popover-section-label">Staff</div>
+          {available.map(p => (
+            <div
+              key={p.id}
+              className="popover-item"
+              style={{ cursor: 'pointer' }}
+              onClick={() => onSelect(p.name)}
+            >
+              <div className="dot" style={{ background: p.color ?? 'var(--text-muted)' }} />
+              <span style={{ flex: 1 }}>{p.name}</span>
+            </div>
+          ))}
+        </>
+      )}
+      {unavailable.length > 0 && (
+        <>
+          <div className="popover-divider" />
+          <div className="popover-section-label">Unavailable</div>
+          {unavailable.map(({ person: p, reason, isRequest }) => (
+            <div key={p.id} className="popover-item" style={{ opacity: isRequest ? 0.6 : 0.4, cursor: 'default' }}>
+              <div className="dot" style={{ background: isRequest ? '#d97706' : (p.color ?? 'var(--text-muted)') }} />
+              <span style={{ flex: 1 }}>{p.name}</span>
+              <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>{reason}</span>
+            </div>
+          ))}
+        </>
+      )}
+      {assigned.length === 0 && available.length === 0 && unavailable.length === 0 && (
+        <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '8px', textAlign: 'center', fontStyle: 'italic' }}>
+          No staff available
+        </div>
+      )}
+    </div>,
+    document.body
   );
 }
 
@@ -144,7 +284,13 @@ function RoleChip({ name, color, highlight, onRemove, onPersonClick, person, day
         <div className="dot" style={{ background: color ?? 'var(--text-muted)' }} />
         {name}
         {hasAccommodationConflict && <AlertTriangle size={10} style={{ color: 'var(--amber)', flexShrink: 0, marginLeft: 2 }} />}
-        {onRemove && removeBtn(onRemove)}
+        {onRemove && (
+          <button
+            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', fontSize: 14, lineHeight: 1, padding: '0 0 0 2px', display: 'flex', alignItems: 'center', flexShrink: 0 }}
+            onClick={(e) => { e.stopPropagation(); onRemove(); }}
+            title="Remove"
+          >×</button>
+        )}
       </div>
 
       {!suppressShift && (
@@ -180,9 +326,10 @@ function RoleChip({ name, color, highlight, onRemove, onPersonClick, person, day
   );
 }
 
-// ─── Generic multi-person role row ─────────────
-function RoleRow({ role, names, day, people, isAdmin, myName, searchQuery, onUpdate, onPersonClick, shiftOverrides, onSaveShift, allPeople, clinics, firstRoleForPerson, showShift = true }) {
+// ─── Generic multi/single person role row ───────
+function RoleRow({ role, names, day, people, isAdmin, myName, searchQuery, onUpdate, onPersonClick, shiftOverrides, onSaveShift, allPeople, clinics, firstRoleForPerson, showShift = true, assignedElsewhere }) {
   const [open, setOpen] = useState(false);
+  const triggerRef = useRef(null);
   const peopleMap = new Map(people.map(p => [p.name, p]));
 
   const handleSelect = (name) => {
@@ -198,8 +345,9 @@ function RoleRow({ role, names, day, people, isAdmin, myName, searchQuery, onUpd
   const handleRemove = (name) => onUpdate(names.filter(n => n !== name));
 
   return (
-    <div className="slot-block" style={{ position: 'relative' }}>
+    <div className="slot-block">
       <div
+        ref={triggerRef}
         className="slot-row"
         onClick={isAdmin ? () => setOpen(o => !o) : undefined}
         style={{ cursor: isAdmin ? 'pointer' : 'default', alignItems: 'flex-start', paddingTop: 9 }}
@@ -233,10 +381,16 @@ function RoleRow({ role, names, day, people, isAdmin, myName, searchQuery, onUpd
         </div>
       </div>
       {open && isAdmin && (
-        <div className="triage-picker-wrapper" onClick={e => e.stopPropagation()}>
-          <CellPicker people={people} current={names} onSelect={handleSelect} onClose={() => setOpen(false)} />
-          <button className="triage-picker-close" onClick={() => setOpen(false)}>Done</button>
-        </div>
+        <CellPickerPortal
+          triggerRef={triggerRef}
+          people={people}
+          current={names}
+          onSelect={handleSelect}
+          onRemove={handleRemove}
+          onClose={() => setOpen(false)}
+          day={day}
+          assignedElsewhere={assignedElsewhere}
+        />
       )}
     </div>
   );
@@ -245,6 +399,7 @@ function RoleRow({ role, names, day, people, isAdmin, myName, searchQuery, onUpd
 // ─── Lunch multi-person row ────────────────────
 function LunchMultiRow({ label, names, day, triagePeople, isAdmin, onUpdate, onPersonClick, allPeople, clinics }) {
   const [open, setOpen] = useState(false);
+  const triggerRef = useRef(null);
   const peopleMap = new Map(triagePeople.map(p => [p.name, p]));
 
   const handleAdd = (name) => {
@@ -259,8 +414,9 @@ function LunchMultiRow({ label, names, day, triagePeople, isAdmin, onUpdate, onP
   const handleRemove = (name) => onUpdate(names.filter(n => n !== name));
 
   return (
-    <div className="slot-block" style={{ position: 'relative' }}>
+    <div className="slot-block">
       <div
+        ref={triggerRef}
         className="slot-row"
         onClick={isAdmin ? () => setOpen(o => !o) : undefined}
         style={{ cursor: isAdmin ? 'pointer' : 'default', flexWrap: 'wrap', gap: '4px 8px' }}
@@ -280,7 +436,13 @@ function LunchMultiRow({ label, names, day, triagePeople, isAdmin, onUpdate, onP
               >
                 <div className="dot" style={{ background: p?.color ?? 'var(--text-muted)' }} />
                 {name}
-                {isAdmin && removeBtn(() => handleRemove(name))}
+                {isAdmin && (
+                  <button
+                    style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', fontSize: 14, lineHeight: 1, padding: '0 0 0 2px', display: 'flex', alignItems: 'center', flexShrink: 0 }}
+                    onClick={(e) => { e.stopPropagation(); handleRemove(name); }}
+                    title="Remove"
+                  >×</button>
+                )}
               </div>
             );
           })}
@@ -288,16 +450,21 @@ function LunchMultiRow({ label, names, day, triagePeople, isAdmin, onUpdate, onP
         </div>
       </div>
       {open && isAdmin && (
-        <div className="triage-picker-wrapper" onClick={e => e.stopPropagation()}>
-          <CellPicker people={triagePeople} current={names} onSelect={handleAdd} onClose={() => setOpen(false)} />
-          <button className="triage-picker-close" onClick={() => setOpen(false)}>Done</button>
-        </div>
+        <CellPickerPortal
+          triggerRef={triggerRef}
+          people={triagePeople}
+          current={names}
+          onSelect={handleAdd}
+          onRemove={handleRemove}
+          onClose={() => setOpen(false)}
+          day={day}
+        />
       )}
     </div>
   );
 }
 
-// ─── Section header shared style ───────────────
+// ─── Section header ─────────────────────────────
 function SectionHeader({ children }) {
   return (
     <div style={{
@@ -324,13 +491,6 @@ function TriageCard({ day, dayBoard, triagePeople, isAdmin, shiftOverrides, onSa
 
   return (
     <div className="clinic-card">
-      {/* Header: just the day — section header above the grid says "Triage" */}
-      <div className="clinic-card-header">
-        <div className="clinic-card-header-row">
-          <div className="clinic-card-title">{DAY_LABELS[day]}</div>
-        </div>
-      </div>
-
       {ROLES.map(role => (
         <RoleRow
           key={role.key}
@@ -350,7 +510,6 @@ function TriageCard({ day, dayBoard, triagePeople, isAdmin, shiftOverrides, onSa
           firstRoleForPerson={firstRoleForPerson}
         />
       ))}
-
       <div style={{ padding: '5px 12px 3px', fontSize: 10, fontWeight: 700, letterSpacing: '0.07em', color: 'var(--text-muted)', textTransform: 'uppercase', borderTop: '0.5px solid var(--border)' }}>
         Lunch
       </div>
@@ -372,12 +531,11 @@ function TriageCard({ day, dayBoard, triagePeople, isAdmin, shiftOverrides, onSa
   );
 }
 
-// ─── Admin day card ────────────────────────────
-function AdminCard({ day, dayBoard, adminPeople, isAdmin, onPersonClick, myName, searchQuery, allPeople, clinics, onUpdate, adminShiftOverrides, onSaveAdminShift }) {
-  // First role each person appears in → show shift time only once per person
+// ─── Surgery Scheduling day card ───────────────
+function SurgeryCard({ day, dayBoard, adminPeople, isAdmin, onPersonClick, myName, searchQuery, allPeople, clinics, onUpdate, adminShiftOverrides, onSaveAdminShift }) {
   const firstRoleForPerson = useMemo(() => {
     const map = new Map();
-    for (const role of ADMIN_ROLES) {
+    for (const role of SURGERY_ROLES) {
       for (const name of (dayBoard[role.key] ?? [])) {
         if (!map.has(name)) map.set(name, role.key);
       }
@@ -385,44 +543,102 @@ function AdminCard({ day, dayBoard, adminPeople, isAdmin, onPersonClick, myName,
     return map;
   }, [dayBoard]);
 
+  const allAssignedToday = useMemo(() => new Set([
+    ...(dayBoard.surgeryScheduling ?? []),
+    ...ADMIN_SLOT_ROLES.flatMap(r => dayBoard[r.key] ?? []),
+  ]), [dayBoard]);
+
   return (
     <div className="clinic-card">
-      <div className="clinic-card-header">
-        <div className="clinic-card-header-row">
-          <div className="clinic-card-title">{DAY_LABELS[day]}</div>
-        </div>
-      </div>
+      {SURGERY_ROLES.map(role => {
+        const thisSlotNames = new Set(dayBoard[role.key] ?? []);
+        const assignedElsewhere = new Set([...allAssignedToday].filter(n => !thisSlotNames.has(n)));
+        return (
+          <RoleRow
+            key={role.key}
+            role={role}
+            names={dayBoard[role.key] ?? []}
+            day={day}
+            people={adminPeople}
+            isAdmin={isAdmin}
+            myName={myName}
+            searchQuery={searchQuery}
+            onUpdate={(names) => onUpdate(day, role.key, names)}
+            onPersonClick={onPersonClick}
+            shiftOverrides={adminShiftOverrides}
+            onSaveShift={onSaveAdminShift}
+            allPeople={allPeople}
+            clinics={clinics}
+            firstRoleForPerson={firstRoleForPerson}
+            showShift={true}
+            assignedElsewhere={assignedElsewhere}
+          />
+        );
+      })}
+    </div>
+  );
+}
 
-      {ADMIN_ROLES.map(role => (
-        <RoleRow
-          key={role.key}
-          role={role}
-          names={dayBoard[role.key] ?? []}
-          day={day}
-          people={adminPeople}
-          isAdmin={isAdmin}
-          myName={myName}
-          searchQuery={searchQuery}
-          onUpdate={(names) => onUpdate(day, role.key, names)}
-          onPersonClick={onPersonClick}
-          shiftOverrides={adminShiftOverrides}
-          onSaveShift={onSaveAdminShift}
-          allPeople={allPeople}
-          clinics={clinics}
-          firstRoleForPerson={firstRoleForPerson}
-          showShift={true}
-        />
-      ))}
+// ─── Admin slots day card (4 individual slots) ──
+function AdminSlotsCard({ day, dayBoard, adminPeople, isAdmin, onPersonClick, myName, searchQuery, allPeople, clinics, onUpdate, adminShiftOverrides, onSaveAdminShift }) {
+  const firstRoleForPerson = useMemo(() => {
+    const map = new Map();
+    for (const role of ADMIN_SLOT_ROLES) {
+      const names = dayBoard[role.key] ?? [];
+      for (const name of names) {
+        if (!map.has(name)) map.set(name, role.key);
+      }
+    }
+    return map;
+  }, [dayBoard]);
+
+  // All names assigned anywhere in this day's admin section (surgery + all admin slots)
+  const allAssignedToday = useMemo(() => new Set([
+    ...(dayBoard.surgeryScheduling ?? []),
+    ...ADMIN_SLOT_ROLES.flatMap(r => dayBoard[r.key] ?? []),
+  ]), [dayBoard]);
+
+  return (
+    <div className="clinic-card">
+      {ADMIN_SLOT_ROLES.map(role => {
+        // Exclude names already in THIS slot — they show in "Assigned" section
+        const thisSlotNames = new Set(dayBoard[role.key] ?? []);
+        const assignedElsewhere = new Set([...allAssignedToday].filter(n => !thisSlotNames.has(n)));
+        return (
+          <RoleRow
+            key={role.key}
+            role={role}
+            names={dayBoard[role.key] ?? []}
+            day={day}
+            people={adminPeople}
+            isAdmin={isAdmin}
+            myName={myName}
+            searchQuery={searchQuery}
+            onUpdate={(names) => onUpdate(day, role.key, names)}
+            onPersonClick={onPersonClick}
+            shiftOverrides={adminShiftOverrides}
+            onSaveShift={onSaveAdminShift}
+            allPeople={allPeople}
+            clinics={clinics}
+            firstRoleForPerson={firstRoleForPerson}
+            showShift={true}
+            assignedElsewhere={assignedElsewhere}
+          />
+        );
+      })}
     </div>
   );
 }
 
 // ─── TriageBoard ───────────────────────────────
 export default function TriageBoard({ myName, searchQuery, onPersonClick, mobileDayIdx }) {
-  const { data, isAdmin, triageData, saveTriageWeek, addLog, managerInitials } = useApp();
+  const { data, isAdmin, triageData, saveTriageWeek, addLog, managerInitials, weekMonday, currentWeek } = useApp();
 
-  const triagePeople = (data?.people ?? []).filter(p => p.staffType === 'triage');
-  const adminPeople  = (data?.people ?? []).filter(p => p.staffType === 'administrative');
+  const triagePeople    = (data?.people ?? []).filter(p => p.staffType === 'triage');
+  const adminPeople     = (data?.people ?? []).filter(p => p.staffType === 'administrative');
+  // Surgery Scheduling card shows staff with that role; Admin slots shows all admin staff
+  const surgeryPeople   = adminPeople.filter(p => (p.roles ?? []).includes('Surgery Scheduling'));
+  const adminSlotPeople = adminPeople;
 
   const rawBoard = triageData ?? buildEmpty();
   const board = useMemo(() => {
@@ -432,7 +648,6 @@ export default function TriageBoard({ myName, searchQuery, onPersonClick, mobile
   }, [rawBoard]);
   const shiftOverrides = rawBoard._shifts ?? {};
 
-  // Admin schedule stored under _adminSchedule key inside triageData
   const rawAdminSchedule = rawBoard._adminSchedule ?? buildEmptyAdminSchedule();
   const adminSchedule = useMemo(() => {
     const out = {};
@@ -440,6 +655,14 @@ export default function TriageBoard({ myName, searchQuery, onPersonClick, mobile
     return out;
   }, [rawAdminSchedule]);
   const adminShiftOverrides = rawBoard._adminShifts ?? {};
+
+  // Today's column — same logic as Board.jsx
+  const todayDay = (() => {
+    const now = new Date();
+    if (currentWeek !== isoWeek(now)) return null;
+    const dow = now.getDay();
+    return (dow >= 1 && dow <= 5) ? DAYS[dow - 1] : null;
+  })();
 
   const handleUpdate = useCallback(async (day, roleKey, names) => {
     await saveTriageWeek({
@@ -490,6 +713,28 @@ export default function TriageBoard({ myName, searchQuery, onPersonClick, mobile
     addLog({ action: `${personName} shift on ${day} set: ${detail}`, personName, day, detail, initials: managerInitials ?? undefined });
   }, [rawBoard, shiftOverrides, saveTriageWeek, addLog, managerInitials, triagePeople]);
 
+  const showAdminSections = isAdmin || adminPeople.length > 0;
+
+  // ── Day header strip (matches clinic board) ──
+  const DayHeaderStrip = () => (
+    <div className="board-day-headers" style={{ flexShrink: 0 }}>
+      <div className="board-day-headers-inner">
+        {DAYS.map((day, idx) => {
+          const d = new Date(weekMonday);
+          d.setUTCDate(weekMonday.getUTCDate() + idx);
+          const dateLabel = `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
+          const isToday = day === todayDay;
+          return (
+            <div key={day} className={`col-header${isToday ? ' col-header--today' : ''}`}>
+              <div className="col-header-day">{DAY_LABELS[day]}</div>
+              <div className="col-header-date">{dateLabel}</div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+
   // ── Mobile ──────────────────────────────────
   if (mobileDayIdx != null) {
     const day = DAYS[mobileDayIdx];
@@ -510,13 +755,28 @@ export default function TriageBoard({ myName, searchQuery, onPersonClick, mobile
           clinics={data?.clinics ?? []}
           onUpdate={handleUpdate}
         />
-        {(isAdmin || adminPeople.length > 0) && (
+        {showAdminSections && (
           <>
-            <SectionHeader>Admin</SectionHeader>
-            <AdminCard
+            <SectionHeader>Surgery Scheduling</SectionHeader>
+            <SurgeryCard
               day={day}
               dayBoard={adminSchedule[day] ?? EMPTY_ADMIN_DAY()}
-              adminPeople={adminPeople}
+              adminPeople={surgeryPeople}
+              isAdmin={isAdmin}
+              onPersonClick={onPersonClick}
+              myName={myName}
+              searchQuery={searchQuery}
+              allPeople={data?.people ?? []}
+              clinics={data?.clinics ?? []}
+              onUpdate={handleAdminUpdate}
+              adminShiftOverrides={adminShiftOverrides}
+              onSaveAdminShift={handleSaveAdminShift}
+            />
+            <SectionHeader>Admin</SectionHeader>
+            <AdminSlotsCard
+              day={day}
+              dayBoard={adminSchedule[day] ?? EMPTY_ADMIN_DAY()}
+              adminPeople={adminSlotPeople}
               isAdmin={isAdmin}
               onPersonClick={onPersonClick}
               myName={myName}
@@ -535,56 +795,82 @@ export default function TriageBoard({ myName, searchQuery, onPersonClick, mobile
 
   // ── Desktop ──────────────────────────────────
   return (
-    <div className="board-scroll">
-      <SectionHeader>Triage</SectionHeader>
-      <div className="triage-card-grid">
-        {DAYS.map(day => (
-          <TriageCard
-            key={day}
-            day={day}
-            dayBoard={board[day] ?? EMPTY_DAY()}
-            triagePeople={triagePeople}
-            isAdmin={isAdmin}
-            shiftOverrides={shiftOverrides}
-            onSaveShift={handleSaveShift}
-            onPersonClick={onPersonClick}
-            myName={myName}
-            searchQuery={searchQuery}
-            allPeople={data?.people ?? []}
-            clinics={data?.clinics ?? []}
-            onUpdate={handleUpdate}
-          />
-        ))}
-      </div>
-
-      {(isAdmin || adminPeople.length > 0) && (
-        <>
-          <SectionHeader>Admin</SectionHeader>
-          <div className="triage-card-grid">
-            {DAYS.map(day => (
-              <AdminCard
-                key={day}
-                day={day}
-                dayBoard={adminSchedule[day] ?? EMPTY_ADMIN_DAY()}
-                adminPeople={adminPeople}
-                isAdmin={isAdmin}
-                onPersonClick={onPersonClick}
-                myName={myName}
-                searchQuery={searchQuery}
-                allPeople={data?.people ?? []}
-                clinics={data?.clinics ?? []}
-                onUpdate={handleAdminUpdate}
-              />
-            ))}
-          </div>
-        </>
-      )}
-
-      {triagePeople.length === 0 && isAdmin && (
-        <div className="triage-empty-state" style={{ padding: '0 16px' }}>
-          No triage staff configured — add staff with Triage type in Setup
+    <>
+      <DayHeaderStrip />
+      <div className="board-scroll">
+        <SectionHeader>Triage</SectionHeader>
+        <div className="triage-card-grid">
+          {DAYS.map(day => (
+            <TriageCard
+              key={day}
+              day={day}
+              dayBoard={board[day] ?? EMPTY_DAY()}
+              triagePeople={triagePeople}
+              isAdmin={isAdmin}
+              shiftOverrides={shiftOverrides}
+              onSaveShift={handleSaveShift}
+              onPersonClick={onPersonClick}
+              myName={myName}
+              searchQuery={searchQuery}
+              allPeople={data?.people ?? []}
+              clinics={data?.clinics ?? []}
+              onUpdate={handleUpdate}
+            />
+          ))}
         </div>
-      )}
-    </div>
+
+        {showAdminSections && (
+          <>
+            <SectionHeader>Surgery Scheduling</SectionHeader>
+            <div className="triage-card-grid">
+              {DAYS.map(day => (
+                <SurgeryCard
+                  key={day}
+                  day={day}
+                  dayBoard={adminSchedule[day] ?? EMPTY_ADMIN_DAY()}
+                  adminPeople={surgeryPeople}
+                  isAdmin={isAdmin}
+                  onPersonClick={onPersonClick}
+                  myName={myName}
+                  searchQuery={searchQuery}
+                  allPeople={data?.people ?? []}
+                  clinics={data?.clinics ?? []}
+                  onUpdate={handleAdminUpdate}
+                  adminShiftOverrides={adminShiftOverrides}
+                  onSaveAdminShift={handleSaveAdminShift}
+                />
+              ))}
+            </div>
+
+            <SectionHeader>Admin</SectionHeader>
+            <div className="triage-card-grid">
+              {DAYS.map(day => (
+                <AdminSlotsCard
+                  key={day}
+                  day={day}
+                  dayBoard={adminSchedule[day] ?? EMPTY_ADMIN_DAY()}
+                  adminPeople={adminSlotPeople}
+                  isAdmin={isAdmin}
+                  onPersonClick={onPersonClick}
+                  myName={myName}
+                  searchQuery={searchQuery}
+                  allPeople={data?.people ?? []}
+                  clinics={data?.clinics ?? []}
+                  onUpdate={handleAdminUpdate}
+                  adminShiftOverrides={adminShiftOverrides}
+                  onSaveAdminShift={handleSaveAdminShift}
+                />
+              ))}
+            </div>
+          </>
+        )}
+
+        {triagePeople.length === 0 && isAdmin && (
+          <div className="triage-empty-state" style={{ padding: '0 16px' }}>
+            No triage staff configured — add staff with Triage type in Setup
+          </div>
+        )}
+      </div>
+    </>
   );
 }

@@ -1,4 +1,4 @@
-import { slotEffectiveRange, rangesOverlap, getRenderedSlotEntries, getSlotPersonId, getBoardClinics } from '../data/seed.js';
+import { slotEffectiveRange, rangesOverlap, getRenderedSlotEntries, getSlotPersonId, getBoardClinics, getActiveFDSlots } from '../data/seed.js';
 import { accommodationConflictsSlot } from '../utils/absenceUtils.js';
 
 /**
@@ -422,18 +422,11 @@ export function findStaffingGaps(clinics) {
       }
     } else {
       // Front desk (required for all regular clinics including Dr. B)
-      const useSplitFD = (c.provider === 'Dr. R' && (c.day === 'Mon' || c.day === 'Fri'))
-        || c.provider === 'Dr. A';
-      if (useSplitFD) {
-        // Either opening OR closing FD is sufficient — posting only blocked if both are empty
-        const hasAnyFD = getSlotPersonId(c.slots?.openingFrontDesk) || getSlotPersonId(c.slots?.closingFrontDesk);
-        if (!hasAnyFD) {
-          violations.push({ label: `${c.location} ${c.day} (${c.provider}): no front desk assigned`, clinicId: c.id });
-        }
-      } else {
-        if (!getSlotPersonId(c.slots?.frontDesk)) {
-          violations.push({ label: `${c.location} ${c.day} (${c.provider}): no front desk assigned`, clinicId: c.id });
-        }
+      // Use getActiveFDSlots as the single source of truth for which slot(s) to check.
+      const activeFDSlots = getActiveFDSlots(c);
+      const hasAnyFD = activeFDSlots.some(slot => getSlotPersonId(c.slots?.[slot]));
+      if (!hasAnyFD) {
+        violations.push({ label: `${c.location} ${c.day} (${c.provider}): no front desk assigned`, clinicId: c.id });
       }
 
       // Tech checks — exempt for Dr. B

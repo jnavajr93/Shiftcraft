@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import { Trash2, Plus, Pencil, GripVertical, X, Upload, ArrowLeft, PhoneCall, AlertTriangle, CheckCircle, Search } from 'lucide-react';
+import { Trash2, Plus, Pencil, GripVertical, X, Upload, ArrowLeft, PhoneCall, AlertTriangle, CheckCircle, Search, ArrowUpDown } from 'lucide-react';
 import {
   DndContext, closestCenter, PointerSensor, useSensor, useSensors,
 } from '@dnd-kit/core';
@@ -504,8 +504,8 @@ function PersonCard({ person, providers, locations }) {
         </div>
       </div>
 
-      {/* Default shift hours — triage only */}
-      {person.staffType === 'triage' && (
+      {/* Default shift hours — hidden for triage (and all other types) */}
+      {false && person.staffType === 'triage' && (
         <div className="form-group">
           <label className="form-label">Default Shift Hours</label>
           <TimeRangePicker
@@ -542,6 +542,27 @@ function PersonCard({ person, providers, locations }) {
         </div>
       )}
 
+      {/* Roles — administrative only (Surgery Scheduling flag) */}
+      {person.staffType === 'administrative' && (
+        <div className="form-group">
+          <label className="form-label">Roles</label>
+          <div className="pill-group">
+            {['Surgery Scheduling'].map(r => {
+              const isActive = (person.roles ?? []).includes(r);
+              return (
+                <button
+                  key={r}
+                  className={`pill${isActive ? ' active' : ''}`}
+                  onClick={() => up('roles', isActive ? (person.roles ?? []).filter(x => x !== r) : [...(person.roles ?? []), r])}
+                >
+                  {r}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Skills — tech (general) or triage (specific); hidden for admin/administrative */}
       {person.staffType !== 'admin' && person.staffType !== 'administrative' && (
         <div className="form-group">
@@ -558,8 +579,8 @@ function PersonCard({ person, providers, locations }) {
         </div>
       )}
 
-      {/* Preferred locations — not shown for triage or administrative */}
-      {person.staffType !== 'triage' && person.staffType !== 'administrative' && (
+      {/* Preferred locations — tech only (not FD/admin, triage, or administrative) */}
+      {(person.staffType ?? 'tech') === 'tech' && (
         <div className="form-group">
           <label className="form-label">Preferred Locations <span style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'none', fontWeight: 400 }}>(first = top)</span></label>
           <div className="pill-group">
@@ -580,8 +601,8 @@ function PersonCard({ person, providers, locations }) {
         </div>
       )}
 
-      {/* Locked to — not shown for triage or administrative */}
-      {person.staffType !== 'triage' && person.staffType !== 'administrative' && (
+      {/* Locked to — tech only (not FD/admin, triage, or administrative) */}
+      {(person.staffType ?? 'tech') === 'tech' && (
         <div className="form-group">
           <label className="form-label">Locked to Provider <span style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'none', fontWeight: 400 }}>(none = flexible)</span></label>
           <div className="pill-group">
@@ -610,52 +631,56 @@ function PersonCard({ person, providers, locations }) {
         </div>
       </div>
 
-      {/* Availability windows */}
-      <div className="form-group">
-        <label className="form-label">Availability Windows</label>
-        <AvailabilityConstraints
-          windows={person.availabilityWindows ?? {}}
-          daysOff={person.daysOff ?? []}
-          onChange={(w) => up('availabilityWindows', w)}
-        />
-      </div>
-
-      {/* Accommodations */}
-      <div className="form-group">
-        <label className="form-label">Accommodations</label>
-        {(person.accommodations ?? []).length > 0 && (
-          <div className="accommodation-list">
-            {person.accommodations.map((acc, i) => (
-              <div key={i} className="accommodation-item">
-                <span style={{ fontSize: 12, flex: 1 }}>{accommodationLabel(acc)}</span>
-                <button
-                  className="btn btn-icon"
-                  style={{ minHeight: 24, padding: 3 }}
-                  onClick={() => removeAccommodation(i)}
-                >
-                  <X size={12} />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-        {showAccForm ? (
-          <AddAccommodationForm
-            locations={locations}
-            providers={providers}
-            onAdd={addAccommodation}
-            onCancel={() => setShowAccForm(false)}
+      {/* Availability windows — not shown for administrative, triage, admin (front desk), or tech */}
+      {false && person.staffType !== 'administrative' && (
+        <div className="form-group">
+          <label className="form-label">Availability Windows</label>
+          <AvailabilityConstraints
+            windows={person.availabilityWindows ?? {}}
+            daysOff={person.daysOff ?? []}
+            onChange={(w) => up('availabilityWindows', w)}
           />
-        ) : (
-          <button
-            className="btn"
-            style={{ minHeight: 32, fontSize: 12, marginTop: 4 }}
-            onClick={() => setShowAccForm(true)}
-          >
-            <Plus size={13} /> Add Accommodation
-          </button>
-        )}
-      </div>
+        </div>
+      )}
+
+      {/* Accommodations — not shown for any staff type */}
+      {false && person.staffType !== 'administrative' && (
+        <div className="form-group">
+          <label className="form-label">Accommodations</label>
+          {(person.accommodations ?? []).length > 0 && (
+            <div className="accommodation-list">
+              {person.accommodations.map((acc, i) => (
+                <div key={i} className="accommodation-item">
+                  <span style={{ fontSize: 12, flex: 1 }}>{accommodationLabel(acc)}</span>
+                  <button
+                    className="btn btn-icon"
+                    style={{ minHeight: 24, padding: 3 }}
+                    onClick={() => removeAccommodation(i)}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          {showAccForm ? (
+            <AddAccommodationForm
+              locations={locations}
+              providers={providers}
+              onAdd={addAccommodation}
+              onCancel={() => setShowAccForm(false)}
+            />
+          ) : (
+            <button
+              className="btn"
+              style={{ minHeight: 32, fontSize: 12, marginTop: 4 }}
+              onClick={() => setShowAccForm(true)}
+            >
+              <Plus size={13} /> Add Accommodation
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Target hours */}
       <div className="form-group">
@@ -1068,11 +1093,38 @@ function RosterHealthModal({ people, onClose }) {
 }
 
 // ─── Staff Tab ────────────────────────────────
+const GRADE_ORDER = { A: 0, B: 1, C: 2, T: 3 };
+
+function sortPeople(people, sortBy) {
+  const arr = [...people];
+  if (sortBy === 'alpha') {
+    arr.sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''));
+  } else if (sortBy === 'grade') {
+    arr.sort((a, b) => {
+      const ga = a.grade != null ? (GRADE_ORDER[a.grade] ?? 99) : 99;
+      const gb = b.grade != null ? (GRADE_ORDER[b.grade] ?? 99) : 99;
+      return ga !== gb ? ga - gb : (a.name ?? '').localeCompare(b.name ?? '');
+    });
+  }
+  // 'entry' = keep original insertion order (no sort)
+  return arr;
+}
+
 function StaffTab() {
   const { data, reorderPeople } = useApp();
   const [showModal, setShowModal] = useState(false);
   const [staffSubTab, setStaffSubTab] = useState('tech');
   const [staffSearch, setStaffSearch] = useState('');
+  const [sortBy, setSortBy] = useState('alpha');
+  const [showSortMenu, setShowSortMenu] = useState(false);
+  const sortMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!showSortMenu) return;
+    const handler = (e) => { if (sortMenuRef.current && !sortMenuRef.current.contains(e.target)) setShowSortMenu(false); };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [showSortMenu]);
 
   const sensors = useSensors(useSensor(PointerSensor, {
     activationConstraint: { distance: 5 },
@@ -1092,12 +1144,15 @@ function StaffTab() {
 
   const searchQuery = staffSearch.trim().toLowerCase();
   const isSearching = searchQuery.length > 0;
-  const visiblePeople = isSearching
+  const rawPeople = isSearching
     ? data.people.filter(p => p.name.toLowerCase().includes(searchQuery))
     : staffSubTab === 'tech'           ? techPeople
     : staffSubTab === 'admin'          ? adminPeople
     : staffSubTab === 'triage'         ? triagePeople
     : administrativePeople;
+  const visiblePeople = sortPeople(rawPeople, sortBy);
+
+  const SORT_LABELS = { alpha: 'Alphabetical', entry: 'Entry Date', grade: 'Staff Grade' };
 
   return (
     <div className="setup-content">
@@ -1113,8 +1168,8 @@ function StaffTab() {
         />
       </div>
 
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-        <div style={{ display: 'flex', gap: 4 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, gap: 8 }}>
+        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
           {[
             { id: 'tech',           label: 'Tech',       count: techPeople.length },
             { id: 'admin',          label: 'Front Desk', count: adminPeople.length },
@@ -1137,9 +1192,51 @@ function StaffTab() {
             </span>
           )}
         </div>
-        <button className="btn btn-primary" onClick={() => setShowModal(true)}>
-          <Plus size={15} /> Add Person
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          {/* Sort button */}
+          <div style={{ position: 'relative' }} ref={sortMenuRef}>
+            <button
+              className="btn btn-icon"
+              style={{ minHeight: 28, width: 28, padding: 0, opacity: 0.5, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+              onClick={() => setShowSortMenu(s => !s)}
+              title={`Sort: ${SORT_LABELS[sortBy]}`}
+            >
+              <ArrowUpDown size={13} />
+            </button>
+            {showSortMenu && (
+              <div style={{
+                position: 'absolute', top: '100%', right: 0, marginTop: 4,
+                background: 'var(--bg-elevated)', border: '0.5px solid var(--border-strong)',
+                borderRadius: 8, boxShadow: '0 4px 16px rgba(0,0,0,0.18)',
+                zIndex: 50, minWidth: 150, padding: 4,
+              }}>
+                {[
+                  { key: 'alpha', label: 'Alphabetical' },
+                  { key: 'entry', label: 'Entry Date' },
+                  { key: 'grade', label: 'Staff Grade' },
+                ].map(opt => (
+                  <button
+                    key={opt.key}
+                    onClick={() => { setSortBy(opt.key); setShowSortMenu(false); }}
+                    style={{
+                      display: 'block', width: '100%', textAlign: 'left',
+                      padding: '7px 12px', fontSize: 12, borderRadius: 5,
+                      background: sortBy === opt.key ? 'var(--bg-base)' : 'transparent',
+                      color: sortBy === opt.key ? 'var(--text-primary)' : 'var(--text-secondary)',
+                      fontWeight: sortBy === opt.key ? 600 : 400,
+                      border: 'none', cursor: 'pointer',
+                    }}
+                  >
+                    {sortBy === opt.key && <span style={{ marginRight: 6 }}>✓</span>}{opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <button className="btn btn-primary" onClick={() => setShowModal(true)}>
+            <Plus size={15} /> Add Person
+          </button>
+        </div>
       </div>
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
         <SortableContext items={visiblePeople.map(p => p.id)} strategy={verticalListSortingStrategy}>
@@ -1250,7 +1347,7 @@ function ClinicsTab() {
       location: data.locations[0] ?? 'Phoenix',
       provider: data.providers[0]?.name ?? 'Dr. R',
       open: true, startTime: 480, endTime: 1020, patientCount: null,
-      slots: { openingFD: null, closingFD: null, scribe: null, opener: null, closing: null, middle: null, training: null },
+      slots: { openingFrontDesk: null, closingFrontDesk: null, frontDesk: null, scribe: null, opener: null, closing: null, middle: null, training: null },
     });
     setEditId(id);
   };
@@ -1280,7 +1377,7 @@ function ClinicsTab() {
           );
         })}
       </div>
-      {editId && <ClinicConfig clinicId={editId} onClose={() => setEditId(null)} />}
+      {editId && <ClinicConfig clinicId={editId} onClose={() => setEditId(null)} isSetup={true} />}
     </div>
   );
 }

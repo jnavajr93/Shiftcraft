@@ -380,17 +380,17 @@ function MobileClinicCard({ clinic, people, onPersonClick }) {
             let time = '';
             if (slotType === 'scribe') {
               time = formatScribeTimeDisplay(slotVal) ?? '1st Patient – Close';
-            } else if (slotType === 'opener') {
+            } else if (slotType === 'opener' || slotType === 'opener2') {
               time = formatOpenerTimeDisplay(clinic, slotVal);
             } else if (slotType === 'openingFrontDesk') {
               time = formatOpeningFDTimeDisplay(slotVal, clinic);
-            } else if (slotType === 'closing') {
+            } else if (slotType === 'closing' || slotType === 'closing2') {
               time = formatClosingOverlayDisplay(slotVal, clinic);
             } else if (slotType === 'closingFrontDesk') {
               time = formatClosingFDOverlayDisplay(slotVal);
             } else if (slotType === 'frontDesk') {
               time = formatVariableSlotTime(slotVal) ?? 'Open – Close';
-            } else if (slotType === 'middle' || slotType === 'training') {
+            } else if (slotType === 'middle' || slotType === 'training' || slotType === 'training2') {
               time = formatVariableSlotTime(slotVal) ?? '';
             } else if (OBS_SLOT_TYPES.includes(slotType)) {
               time = 'Open – Close';

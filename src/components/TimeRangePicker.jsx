@@ -16,6 +16,25 @@ export const END_PRESETS = [
   { label: 'Close',    value: 'close' },
 ];
 
+// Presets for Request accommodation time — more granular, no Open/Close
+export const ACCOMMODATION_START_PRESETS = [
+  { label: '7:00 AM',  value: 420 },
+  { label: '8:00 AM',  value: 480 },
+  { label: '9:00 AM',  value: 540 },
+  { label: '10:00 AM', value: 600 },
+  { label: '11:00 AM', value: 660 },
+  { label: '12:00 PM', value: 720 },
+];
+
+export const ACCOMMODATION_END_PRESETS = [
+  { label: '12:00 PM', value: 720 },
+  { label: '1:00 PM',  value: 780 },
+  { label: '2:00 PM',  value: 840 },
+  { label: '3:00 PM',  value: 900 },
+  { label: '4:00 PM',  value: 960 },
+  { label: '5:00 PM',  value: 1020 },
+];
+
 export function TimeRangePicker({
   defaultStart       = null,
   defaultEnd         = null,
@@ -27,6 +46,8 @@ export function TimeRangePicker({
   saveLabel          = 'Save',
   openTime           = null,   // if provided, shows "Open" chip at start of start presets
   openSemantic       = false,  // when true: Open chip stores null (semantic); badge replaces input; mirrors Close
+  startPresets       = null,   // override default START_PRESETS (e.g. accommodation context)
+  endPresets         = null,   // override default END_PRESETS
 }) {
   // startIsOpen: only tracked/meaningful when openSemantic is true
   const [startIsOpen, setStartIsOpen] = useState(openSemantic && defaultStartIsOpen);
@@ -42,11 +63,22 @@ export function TimeRangePicker({
   const startMins = (openSemantic && startIsOpen) ? null : (startVal ? timeInputToMinutes(startVal) : null);
   const endMins   = endIsClose ? null : (endVal ? timeInputToMinutes(endVal) : null);
 
+  // Valid clinic hours: 6:00 AM (360 min) – 8:00 PM (1200 min).
+  // Times outside this window (overnight, early AM) are almost certainly AM/PM entry errors.
+  const MIN_MINUTES = 360;  // 6:00 AM
+  const MAX_MINUTES = 1200; // 8:00 PM
+
+  const isOutOfRange = (mins) => mins != null && (mins < MIN_MINUTES || mins > MAX_MINUTES);
+
   // Resolve start for validation: Open chip resolves to openTime so we can catch end-before-open errors
   const resolvedStartForValidation = (openSemantic && startIsOpen) ? openTime : startMins;
-  const timeError = !endIsClose && resolvedStartForValidation != null && endMins != null && endMins <= resolvedStartForValidation
-    ? 'End must be after start'
-    : null;
+  const timeError = isOutOfRange(startMins)
+    ? 'Times must be between 6:00 AM and 8:00 PM'
+    : (!endIsClose && isOutOfRange(endMins))
+      ? 'Times must be between 6:00 AM and 8:00 PM'
+      : (!endIsClose && resolvedStartForValidation != null && endMins != null && endMins <= resolvedStartForValidation)
+        ? 'End must be after start'
+        : null;
 
   useEffect(() => {
     onChange?.(startMins, endMins, endIsClose);
@@ -63,9 +95,11 @@ export function TimeRangePicker({
 
   // Open chip value: '__open__' sentinel when openSemantic (avoids collision with literal minute values);
   // literal openTime when not openSemantic (preserves original behaviour for middle/training/scribe/obs).
+  const baseStartPresets = startPresets ?? START_PRESETS;
+  const baseEndPresets   = endPresets   ?? END_PRESETS;
   const startChips = openTime != null
-    ? [{ label: 'Open', value: openSemantic ? '__open__' : openTime }, ...START_PRESETS]
-    : START_PRESETS;
+    ? [{ label: 'Open', value: openSemantic ? '__open__' : openTime }, ...baseStartPresets]
+    : baseStartPresets;
 
   return (
     <>
@@ -116,7 +150,7 @@ export function TimeRangePicker({
       <div className="trp-row">
         <span className="vte-label">End</span>
         <div className="trp-presets">
-          {END_PRESETS.map(p => {
+          {baseEndPresets.map(p => {
             const isActive = p.value === 'close'
               ? endIsClose
               : !endIsClose && endMins === p.value;

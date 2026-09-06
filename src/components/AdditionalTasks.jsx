@@ -143,7 +143,7 @@ function TaskSlotPopover({ task, currentPersonId, onAssign, onRemove, onClose, t
     };
   }, [onClose]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const gradeOrder = { A: 0, B: 1, C: 2 };
+  const gradeOrder = { A: 0, B: 1, C: 2, T: 3 };
   const currentPerson = currentPersonId ? data.people.find(p => p.id === currentPersonId) : null;
 
   // Classify all people
@@ -152,9 +152,14 @@ function TaskSlotPopover({ task, currentPersonId, onAssign, onRemove, onClose, t
     return { person, eligible: !reason, reason };
   });
 
+  // Sort eligible: grade A→B→C→T→ungraded, PRN always below all non-PRN
   const eligible = classified
     .filter(c => c.eligible)
-    .sort((a, b) => (gradeOrder[a.person.grade] ?? 3) - (gradeOrder[b.person.grade] ?? 3));
+    .sort((a, b) => {
+      const aPrn = a.person.employmentType === 'PRN' ? 10 : 0;
+      const bPrn = b.person.employmentType === 'PRN' ? 10 : 0;
+      return ((gradeOrder[a.person.grade] ?? 3) + aPrn) - ((gradeOrder[b.person.grade] ?? 3) + bPrn);
+    });
 
   const ineligible = classified.filter(c => !c.eligible);
 

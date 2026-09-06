@@ -48,6 +48,34 @@ function weekToIndex(weekStr) {
 }
 
 /**
+ * Convert a YYYY-MM-DD date string to its ISO week string ("YYYY-Www").
+ * Uses UTC date parsing to stay consistent with isoWeekMondayMs.
+ */
+export function dateStrToIsoWeek(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return msToIsoWeek(Date.UTC(y, m - 1, d));
+}
+
+/**
+ * Return on-call result for a specific calendar date (YYYY-MM-DD).
+ * Priority:
+ *   1. techDateOverrides (date-range, highest — e.g. mid-week swap)
+ *   2. oncall_overrides (week-keyed — existing full-week override)
+ *   3. Rotation math
+ * Returns { person, isOverride, isDayOverride, note } or null.
+ */
+export function getOnCallForDate(dateStr, settings, overrides = [], techDateOverrides = []) {
+  if (!dateStr) return null;
+  // 1. Date-range overrides (new — mid-week swaps)
+  const dayOverride = (techDateOverrides ?? []).find(o => o.start <= dateStr && o.end >= dateStr);
+  if (dayOverride) {
+    return { person: dayOverride.person, isOverride: true, isDayOverride: true, note: dayOverride.note ?? null };
+  }
+  // 2. Week-keyed overrides + rotation
+  return getOnCallForWeek(dateStrToIsoWeek(dateStr), settings, overrides);
+}
+
+/**
  * Return the name of the on-call person for weekStr, or null when:
  *   – rotation is empty
  *   – anchorWeek is not set

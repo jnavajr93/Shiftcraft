@@ -1908,8 +1908,9 @@ html, body, #root {
 .absence-week-row {
   position: relative;
   display: grid; grid-template-columns: repeat(7, 1fr);
-  flex: 1; min-height: 88px;
+  height: 100px; flex-shrink: 0;
   border-bottom: 0.5px solid var(--border);
+  overflow: hidden;
 }
 .absence-week-row:last-child { border-bottom: none; }
 .absence-day-cell {
@@ -1946,7 +1947,7 @@ html, body, #root {
 .absence-day-num--today { background: var(--accent); color: #fff; font-weight: 700; }
 .absence-day-num--other { color: var(--text-muted); opacity: 0.35; }
 .absence-bars-layer {
-  position: absolute; inset: 0; pointer-events: none;
+  position: absolute; inset: 0; pointer-events: none; overflow: hidden;
 }
 .absence-bar {
   position: absolute; height: 19px;
@@ -2273,7 +2274,7 @@ html, body, #root {
 }
 .hp-event-what {
   font-size: 10px; color: var(--text-muted); flex-shrink: 0;
-  max-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
 /* ─── Absence modal: category picker ───────────────────────────────────────── */

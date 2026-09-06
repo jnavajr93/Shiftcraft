@@ -694,6 +694,10 @@ export function AppProvider({ children }) {
   // On Call toggle could overwrite the toggle with the pre-toggle DB value, which is
   // exactly the reported bug.  Same pattern as changelogFromRemoteRef.
   const scheduleFromRemoteRef = useRef(false);
+  // Set to true when clinics are explicitly added or removed. The auto-save checks this
+  // and forces a write even if scheduleFromRemoteRef is true — preventing a Realtime echo
+  // from suppressing the save of a newly added/removed clinic.
+  const clinicStructureChangedRef = useRef(false);
   // Mirror of globalData for access inside Realtime handlers (which can't read state directly).
   const globalDataRef = useRef(null);
   // Timestamp of the last known Supabase updated_at for the global schedule row.
@@ -875,27 +879,26 @@ export function AppProvider({ children }) {
       }
 
       // ── Duplicate clinic cleanup ──────────────────────────────────────────
-      // Remove stale (location, day) duplicates that getBoardClinics() hides.
-      // Keeping them causes the post-gate validator to report phantom violations
-      // for clinics that don't exist on the board. Keep the first occurrence
-      // per (location, day) — same logic as getBoardClinics().
+      // Remove exact id duplicates only. Multiple clinics at the same (location, day)
+      // are intentional shadow clinics (e.g. Dr. A Chandler Wed alongside Dr. R) — do
+      // NOT remove them. Previously this code removed all but the first per (location, day),
+      // which silently deleted shadow clinics on every page load.
       {
-        const seen = new Set();
+        const seenIds = new Set();
         const kept = [];
         const removed = [];
         for (const c of data.clinics) {
-          const key = `${c.location}:${c.day}`;
-          if (seen.has(key)) {
+          if (seenIds.has(c.id)) {
             removed.push(c);
           } else {
-            seen.add(key);
+            seenIds.add(c.id);
             kept.push(c);
           }
         }
         if (removed.length > 0) {
           console.warn(
-            `[Shiftcraft init] Removing ${removed.length} duplicate clinic record(s):`,
-            removed.map(c => `${c.location} ${c.day} (id: ${c.id})`).join(', ')
+            `[Shiftcraft init] Removing ${removed.length} exact-duplicate clinic record(s):`,
+            removed.map(c => `${c.location} ${c.day} id:${c.id}`).join(', ')
           );
           data = { ...data, clinics: kept };
           saveScheduleDB(toDefinitionData(data));
@@ -1095,16 +1098,27 @@ export function AppProvider({ children }) {
     // not change, so writing it back would be redundant and fire a misleading toast.
     if (skipDefinitionSaveRef.current) { skipDefinitionSaveRef.current = false; return; }
     // Skip saving when this render was triggered by a Realtime SCHEDULE_KEY broadcast
-    // (our own echo or another manager's save).  Saving would echo back and trigger an
-    // infinite loop; the DB already has the correct value, so there's nothing to write.
-    if (scheduleFromRemoteRef.current) { scheduleFromRemoteRef.current = false; return; }
+    // (our own echo or another manager's save) — UNLESS clinics were explicitly added or
+    // removed in this session. Clinic structure changes must always be written, even if
+    // a Realtime echo happens to land in the same render batch and set scheduleFromRemoteRef.
+    const clinicsChanged = clinicStructureChangedRef.current;
+    if (clinicsChanged) clinicStructureChangedRef.current = false;
+    if (scheduleFromRemoteRef.current) {
+      scheduleFromRemoteRef.current = false;
+      if (!clinicsChanged) return; // only skip if no clinic structure change pending
+    }
     setSaveStatus('saving');
     // Pass originalClinicDefsRef / originalTaskDefsRef so toDefinitionData restores the
     // global-baseline values instead of writing the current week's per-week state
     // (open/times/patientCount AND task instances) to the global record.
     // Also pass scheduleLoadedAtRef.current so the save is rejected if another session
     // already wrote a newer version while this tab was open (stale-session guard).
-    saveScheduleDB(toDefinitionData(globalData, originalClinicDefsRef.current, originalTaskDefsRef.current), scheduleLoadedAtRef.current).then(({ error, skipped, savedAt }) => {
+    // When clinics were explicitly added/removed, bypass the stale-session guard (null loadedAt)
+    // AND the clinic preservation guard (allowClinicDeletion:true) so the change wins over any
+    // concurrent session's stale broadcast. For normal auto-saves, use the timestamp guard.
+    const saveLoadedAt = clinicsChanged ? null : scheduleLoadedAtRef.current;
+    const saveOpts = clinicsChanged ? { allowClinicDeletion: true } : {};
+    saveScheduleDB(toDefinitionData(globalData, originalClinicDefsRef.current, originalTaskDefsRef.current), saveLoadedAt, saveOpts).then(({ error, skipped, savedAt }) => {
       if (skipped) {
         // Another session saved newer data — reload to pick up the latest state.
         setSaveStatus('idle');
@@ -1212,20 +1226,6 @@ export function AppProvider({ children }) {
           // Advance our reference timestamp so the stale-session guard knows
           // we're now in sync with the version that just arrived.
           if (payload.new?.updated_at) scheduleLoadedAtRef.current = payload.new.updated_at;
-          // Detect shadow clinics: clinics that exist locally but are NOT in the broadcast.
-          // Shadow clinics are added by one session and may not yet be in other sessions'
-          // Supabase records. If we have shadows, we must NOT suppress the auto-save echo —
-          // instead let it fire so the shadows get written back into the global record.
-          const broadcastIds = new Set((value.clinics ?? []).map(c => c.id));
-          const localClinics = globalDataRef.current?.clinics ?? [];
-          const shadowClinics = localClinics.filter(c => !broadcastIds.has(c.id));
-          const hasShadows = shadowClinics.length > 0;
-          if (hasShadows) {
-            console.warn('[Shiftcraft SCHEDULE_KEY] Preserving local shadow clinics through broadcast:', shadowClinics.map(c => `${c.provider} ${c.day} ${c.location}`));
-          } else {
-            // No shadows — flag as remote so auto-save skips the echo write.
-            scheduleFromRemoteRef.current = true;
-          }
           // If another manager added new clinics, track them in the original-defs
           // ref so toDefinitionData can correctly restore per-week baselines for them.
           if (originalClinicDefsRef.current && Array.isArray(value.clinics)) {
@@ -1248,13 +1248,24 @@ export function AppProvider({ children }) {
           setGlobalData(g => {
             if (!g) return g;
             const currentMap = extractSlotMap(g.clinics, g.additionalTasks);
-            // Recompute shadows inside the updater using fresh g.clinics (avoids stale closure).
-            const updaterBroadcastIds = new Set((value.clinics ?? []).map(c => c.id));
-            const localShadowClinics = (g.clinics ?? []).filter(c => !updaterBroadcastIds.has(c.id));
-            const appliedClinics = value.clinics ?? g.clinics;
+            // Detect shadow clinics INSIDE the updater so we see the real current state,
+            // including any pending addClinic batched in the same React render cycle.
+            // Using globalDataRef.current outside was one render stale — if addClinic fired
+            // just before this broadcast arrived, globalDataRef still had the old list and
+            // would miss the new clinic, causing scheduleFromRemoteRef to suppress the save.
+            const broadcastIds = new Set((value.clinics ?? []).map(c => c.id));
+            const localShadowClinics = (g.clinics ?? []).filter(c => !broadcastIds.has(c.id));
+            if (localShadowClinics.length > 0) {
+              // Shadows present — let auto-save fire so they get written back to the global record.
+              console.warn('[Shiftcraft SCHEDULE_KEY] Preserving shadow clinics through broadcast:', localShadowClinics.map(c => `${c.provider} ${c.day} ${c.location}`));
+              scheduleFromRemoteRef.current = false;
+            } else {
+              // No shadows — suppress echo write to avoid infinite save loop.
+              scheduleFromRemoteRef.current = true;
+            }
             const applied = applySlotMap(
               // Append shadow clinics so they survive the broadcast replace.
-              [...appliedClinics, ...localShadowClinics],
+              [...(value.clinics ?? g.clinics), ...localShadowClinics],
               value.additionalTasks ?? g.additionalTasks,
               currentMap,
             );
@@ -2471,6 +2482,9 @@ export function AppProvider({ children }) {
           { id: clinic.id, open: clinic.open, startTime: clinic.startTime, endTime: clinic.endTime, patientCount: clinic.patientCount, provider: clinic.provider },
         ];
       }
+      // Flag the auto-save to fire unconditionally — even if a Realtime echo lands
+      // in the same render batch and sets scheduleFromRemoteRef, the clinic add must persist.
+      clinicStructureChangedRef.current = true;
       return { ...prev, clinics: [...prev.clinics, clinic] };
     });
   }, []);
@@ -2480,10 +2494,12 @@ export function AppProvider({ children }) {
     if (originalClinicDefsRef.current) {
       originalClinicDefsRef.current = originalClinicDefsRef.current.filter(d => d.id !== clinicId);
     }
-    setGlobalData(prev => ({
-      ...prev,
-      clinics: prev.clinics.filter(c => c.id !== clinicId),
-    }));
+    // Flag the auto-save to fire unconditionally so the deletion persists.
+    clinicStructureChangedRef.current = true;
+    setGlobalData(prev => {
+      const newClinics = prev.clinics.filter(c => c.id !== clinicId);
+      return { ...prev, clinics: newClinics };
+    });
   }, []);
 
   const addLocation = useCallback((loc) => {

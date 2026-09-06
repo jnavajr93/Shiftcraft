@@ -77,9 +77,12 @@ export default function OnCallManager() {
   const [savedMsg, setSavedMsg]       = useState('');
   const [items, setItems]             = useState([]); // ordered eligible people
   const didInitBlockRef = useRef(false);
+  const savedRotationNamesRef = useRef(null); // tracks what's persisted so we can auto-save additions
 
   // Sync items whenever oncall rotation or eligible pool changes.
-  // Order: saved rotation (filtered to eligible) + any new eligible not yet in rotation.
+  // - Never drops people from the rotation when their On Call role is removed from their staff card.
+  // - Auto-saves to DB whenever a newly On-Call person is detected, so the rotation persists
+  //   immediately without requiring a manual "Save Rotation" click.
   useEffect(() => {
     if (!oncall) return;
 
@@ -90,12 +93,30 @@ export default function OnCallManager() {
     }
 
     const savedRotation = oncall.rotation ?? [];
+    const eligibleByName = new Map(eligiblePool.map(p => [p.name, p]));
+    const eligibleNames = new Set(eligiblePool.map(p => p.name));
+
+    // Only keep rotation members who still have the On Call role
     const inRotation = savedRotation
-      .map(name => eligiblePool.find(p => p.name === name))
-      .filter(Boolean);
-    const inRotationIds = new Set(inRotation.map(p => p.id));
-    const newEligible = eligiblePool.filter(p => !inRotationIds.has(p.id));
-    setItems([...inRotation, ...newEligible]);
+      .filter(name => eligibleNames.has(name))
+      .map(name => eligibleByName.get(name));
+
+    const inRotationNames = new Set(inRotation.map(p => p.name));
+    const newEligible = eligiblePool.filter(p => !inRotationNames.has(p.name));
+    const nextItems = [...inRotation, ...newEligible];
+    setItems(nextItems);
+
+    // Auto-save only when someone is newly ADDED to the eligible pool.
+    // Removing the 'On Call' role from a person does NOT auto-drop them from the
+    // saved rotation — that prevents accidental permanent removal (e.g. if a role
+    // is temporarily unset). Use "Save Rotation" to explicitly remove someone.
+    const nextNames = nextItems.map(p => p.name);
+    const prevNames = savedRotationNamesRef.current;
+    const hasNewAdditions = prevNames !== null && nextNames.some(n => !prevNames.has(n));
+    if (hasNewAdditions) {
+      saveOncall({ ...(oncall ?? {}), rotation: nextNames });
+    }
+    savedRotationNamesRef.current = new Set(nextNames);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [oncall, eligiblePool]);
 

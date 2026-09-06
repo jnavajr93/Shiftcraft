@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { X, AlertTriangle, PhoneCall } from 'lucide-react';
 import { minutesToTime } from '../data/seed.js';
 import { useApp, mondayOfWeek } from '../context/AppContext.jsx';
-import { DAYS, calcPersonWeeklyHours, getBoardClinics, getSlotLabel, getSlotPersonId, getRenderedSlotEntries, formatVariableSlotTime, formatOpenerTimeDisplay, formatOpeningFDTimeDisplay, formatClosingOverlayDisplay, formatClosingFDOverlayDisplay, formatScribeTimeDisplay, formatTaskTime, OBS_SLOT_TYPES, slotEffectiveRange } from '../data/seed.js';
+import { DAYS, calcPersonWeeklyHours, getBoardClinics, getSlotLabel, getSlotPersonId, getRenderedSlotEntries, formatVariableSlotTime, formatOpenerTimeDisplay, formatOpeningFDTimeDisplay, formatClosingOverlayDisplay, formatClosingFDOverlayDisplay, formatScribeTimeDisplay, formatTaskTime, OBS_SLOT_TYPES, slotEffectiveRange, lunchDeduct } from '../data/seed.js';
 import ArcChart from './ArcChart.jsx';
 import { getPersonNextBlock, formatBlockRange } from '../utils/oncall.js';
 
@@ -20,11 +20,11 @@ export const TRIAGE_ROLES = [
   { key: 'triageOverflow', label: 'Triage & Overflow' },
   { key: 'npAttachments',  label: 'NP Attachments' },
   // Lunch — new multi-person keys (no coverage)
-  { key: 'lunch12',        label: 'Lunch (12 PM)' },
-  { key: 'lunch1',         label: 'Lunch (1 PM)' },
+  { key: 'lunch12',        label: '(Lunch 12PM)' },
+  { key: 'lunch1',         label: '(Lunch 1PM)' },
   // Legacy keys — kept so old saved data still renders correctly
-  { key: 'lunch12Lunch',   label: 'Lunch (12 PM)' },
-  { key: 'lunch1Lunch',    label: 'Lunch (1 PM)' },
+  { key: 'lunch12Lunch',   label: '(Lunch 12PM)' },
+  { key: 'lunch1Lunch',    label: '(Lunch 1PM)' },
 ];
 
 // Maps TriageBoard day keys ("Monday") to DAYS short form ("Mon")
@@ -68,6 +68,40 @@ export function calcTriageWeeklyHours(person, triageData) {
     );
     if (!hasAssignment) continue;
     const override = shiftOverrides[longDay];
+    const shiftStart = override?.start ?? person.shiftStart ?? null;
+    const shiftEnd   = override?.end   ?? person.shiftEnd   ?? null;
+    if (shiftStart != null && shiftEnd != null) {
+      totalMinutes += (shiftEnd - shiftStart) - 60; // deduct 1h lunch
+    }
+  }
+  return totalMinutes / 60;
+}
+
+// Includes legacy 'admin' key (old flat-array format) plus current admin1..admin6 slots.
+// normalizeAdminDay() migrates 'admin'→admin1..4 for display, but raw DB rows may still
+// use the old key — so we check both here.
+const ADMIN_ALL_KEYS = ['surgeryScheduling', 'admin', 'admin1', 'admin2', 'admin3', 'admin4', 'admin5', 'admin6'];
+
+/** Hours administrative (non-triage) person works this week from the Non-Clinical board.
+ *  NOTE: TriageBoard stores _adminSchedule and _adminShifts with LONG day keys
+ *  ('Monday', 'Tuesday', …) so we iterate TRIAGE_DAY_MAP keys here.
+ *  All name comparisons use .trim().toLowerCase() to guard against whitespace mismatches. */
+export function calcAdminWeeklyHours(person, triageData) {
+  const personNameKey = person.name.trim().toLowerCase();
+  const adminSchedule = triageData?._adminSchedule ?? {};
+  // Find the matching shift-overrides key using trimmed case-insensitive compare
+  // (guards against trailing-space mismatches between stored name and person.name)
+  const adminShiftsAll = triageData?._adminShifts ?? {};
+  const shiftKey = Object.keys(adminShiftsAll).find(k => k.trim().toLowerCase() === personNameKey);
+  const adminShiftOverrides = shiftKey ? adminShiftsAll[shiftKey] : {};
+  let totalMinutes = 0;
+  for (const longDay of Object.keys(TRIAGE_DAY_MAP)) {
+    const dayData = adminSchedule[longDay] ?? {};
+    const hasAssignment = ADMIN_ALL_KEYS.some(key =>
+      (dayData[key] ?? []).some(n => n.trim().toLowerCase() === personNameKey)
+    );
+    if (!hasAssignment) continue;
+    const override = adminShiftOverrides[longDay];
     const shiftStart = override?.start ?? person.shiftStart ?? null;
     const shiftEnd   = override?.end   ?? person.shiftEnd   ?? null;
     if (shiftStart != null && shiftEnd != null) {
@@ -172,17 +206,17 @@ function CombinedWeekRows({ triagePerson, clinicPersonIds, triageData, clinics, 
               let time;
               if (slotType === 'scribe') {
                 time = formatScribeTimeDisplay(slotVal) ?? '1st Patient – Close';
-              } else if (slotType === 'opener') {
+              } else if (slotType === 'opener' || slotType === 'opener2') {
                 time = formatOpenerTimeDisplay(c, slotVal);
               } else if (slotType === 'openingFrontDesk') {
                 time = formatOpeningFDTimeDisplay(slotVal, c);
-              } else if (slotType === 'closing') {
+              } else if (slotType === 'closing' || slotType === 'closing2') {
                 time = formatClosingOverlayDisplay(slotVal, c);
               } else if (slotType === 'closingFrontDesk') {
                 time = formatClosingFDOverlayDisplay(slotVal);
               } else if (slotType === 'frontDesk') {
                 time = formatVariableSlotTime(slotVal) ?? 'Open – Close';
-              } else if (slotType === 'middle' || slotType === 'training') {
+              } else if (slotType === 'middle' || slotType === 'training' || slotType === 'training2') {
                 time = formatVariableSlotTime(slotVal) ?? 'Time not set';
               } else if (OBS_SLOT_TYPES.includes(slotType)) {
                 time = 'Open – Close';
@@ -190,7 +224,7 @@ function CombinedWeekRows({ triagePerson, clinicPersonIds, triageData, clinics, 
                 time = '';
               }
               assignments.push({
-                label: getSlotLabel(slotType, c.location),
+                label: getSlotLabel(slotType === 'opener2' ? 'opener' : slotType === 'closing2' ? 'closing' : slotType, c.location),
                 time,
                 sortKey: slotEffectiveRange(slotType, c).start,
               });
@@ -228,6 +262,202 @@ function CombinedWeekRows({ triagePerson, clinicPersonIds, triageData, clinics, 
   );
 }
 
+/**
+ * Fully unified week view for people who work across both the clinical AND non-clinical
+ * boards (e.g. a tech who also covers triage or admin slots).
+ * Merges clinic slot assignments + triage role assignments + admin schedule assignments
+ * into a single per-day list — identical regardless of which tab opened the overlay.
+ */
+function FullWeekRows({ clinicPersonIds, triageRecord, adminRecord, triageData, clinics, additionalTasks, monday }) {
+  const pidSet = new Set(clinicPersonIds);
+  const triageName  = triageRecord?.name  ?? null;
+  const adminNameKey = adminRecord?.name.trim().toLowerCase() ?? null;
+
+  const trageShiftOverrides  = triageName  ? (triageData?._shifts?.[triageName] ?? {}) : {};
+  const adminShiftsAll       = triageData?._adminShifts ?? {};
+  const adminShiftKey        = adminNameKey
+    ? Object.keys(adminShiftsAll).find(k => k.trim().toLowerCase() === adminNameKey)
+    : null;
+  const adminShiftOverrides  = adminShiftKey ? adminShiftsAll[adminShiftKey] : {};
+  const adminSchedule        = triageData?._adminSchedule ?? {};
+
+  return (
+    <div>
+      {DAYS.map((shortDay, dayIdx) => {
+        const longDay = LONG_DAYS[dayIdx];
+        let dateLabel = '';
+        if (monday) {
+          const d = new Date(monday);
+          d.setUTCDate(monday.getUTCDate() + dayIdx);
+          dateLabel = ` ${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
+        }
+
+        const assignments = [];
+
+        // ── Triage role assignments for this day ──
+        if (triageName) {
+          const override   = trageShiftOverrides[longDay];
+          const shiftStart = override?.start ?? triageRecord.shiftStart ?? null;
+          const shiftEnd   = override?.end   ?? triageRecord.shiftEnd   ?? null;
+          const shiftLabel = shiftStart != null || shiftEnd != null
+            ? `${shiftStart != null ? minutesToTime(shiftStart) : '?'} – ${shiftEnd != null ? minutesToTime(shiftEnd) : '?'}`
+            : null;
+          const dayData  = triageData?.[longDay] ?? {};
+          const rawTriage = TRIAGE_ROLES
+            .filter(r => (dayData[r.key] ?? []).some(n => n.toLowerCase() === triageName.toLowerCase()))
+            .map(r => ({ key: r.key, label: r.label }));
+          groupTriageAssignments(rawTriage, shiftLabel)
+            .forEach(a => assignments.push({ label: a.label, time: a.time, sortKey: shiftStart ?? -Infinity }));
+        }
+
+        // ── Admin schedule assignments for this day ──
+        if (adminNameKey) {
+          const dayData = adminSchedule[longDay] ?? {};
+          const matchedLabels = [...new Set(
+            Object.entries(ADMIN_ROLE_LABELS)
+              .filter(([key]) => (dayData[key] ?? []).some(n => n.trim().toLowerCase() === adminNameKey))
+              .map(([, label]) => label)
+          )];
+          if (matchedLabels.length > 0) {
+            const override   = adminShiftOverrides[longDay];
+            const shiftStart = override?.start ?? adminRecord.shiftStart ?? null;
+            const shiftEnd   = override?.end   ?? adminRecord.shiftEnd   ?? null;
+            const shiftLabel = shiftStart != null && shiftEnd != null
+              ? `${minutesToTime(shiftStart)} – ${minutesToTime(shiftEnd)}`
+              : null;
+            assignments.push({
+              label: matchedLabels.join(', '),
+              time: shiftLabel,
+              sortKey: shiftStart ?? -Infinity,
+            });
+          }
+        }
+
+        // ── Clinic slot assignments for this day ──
+        clinics
+          .filter(c => c.day === shortDay && c.open)
+          .forEach(c => {
+            getRenderedSlotEntries(c).forEach(([slotType, slotVal]) => {
+              const pid = getSlotPersonId(slotVal);
+              if (!pidSet.has(pid)) return;
+              let time;
+              if (slotType === 'scribe') {
+                time = formatScribeTimeDisplay(slotVal) ?? '1st Patient – Close';
+              } else if (slotType === 'opener' || slotType === 'opener2') {
+                time = formatOpenerTimeDisplay(c, slotVal);
+              } else if (slotType === 'openingFrontDesk') {
+                time = formatOpeningFDTimeDisplay(slotVal, c);
+              } else if (slotType === 'closing' || slotType === 'closing2') {
+                time = formatClosingOverlayDisplay(slotVal, c);
+              } else if (slotType === 'closingFrontDesk') {
+                time = formatClosingFDOverlayDisplay(slotVal);
+              } else if (slotType === 'frontDesk') {
+                time = formatVariableSlotTime(slotVal) ?? 'Open – Close';
+              } else if (slotType === 'middle' || slotType === 'training' || slotType === 'training2') {
+                time = formatVariableSlotTime(slotVal) ?? 'Time not set';
+              } else if (OBS_SLOT_TYPES.includes(slotType)) {
+                time = 'Open – Close';
+              } else {
+                time = '';
+              }
+              assignments.push({
+                label: getSlotLabel(slotType === 'opener2' ? 'opener' : slotType === 'closing2' ? 'closing' : slotType, c.location),
+                time,
+                sortKey: slotEffectiveRange(slotType, c).start,
+              });
+            });
+          });
+
+        // ── Additional tasks for this day ──
+        (additionalTasks ?? [])
+          .filter(t => t.day === shortDay && pidSet.has(t.assignedPersonId))
+          .forEach(t => {
+            const label = t.label === 'Med Transport'
+              ? `Med Transport${t.locationTag ? ' → ' + t.locationTag : ''}`
+              : `${t.label}${t.locationTag ? ' @ ' + t.locationTag : ''}`;
+            assignments.push({ label, time: formatTaskTime(t) ?? null, sortKey: t.start ?? Infinity });
+          });
+
+        assignments.sort((a, b) => a.sortKey - b.sortKey);
+
+        return (
+          <div key={shortDay} className="day-schedule-row">
+            <div className="day-schedule-label">{shortDay}{dateLabel}</div>
+            {assignments.length > 0 ? (
+              <div className="day-schedule-detail">
+                {assignments.map((a, i) => (
+                  <div key={i}>{a.label}{a.time ? ` · ${a.time}` : ''}</div>
+                ))}
+              </div>
+            ) : (
+              <div className="day-schedule-off">Off</div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+const ADMIN_ROLE_LABELS = {
+  surgeryScheduling: 'Surgery Scheduling',
+  admin: 'Admin',
+  admin1: 'Admin', admin2: 'Admin', admin3: 'Admin',
+  admin4: 'Admin', admin5: 'Admin', admin6: 'Admin',
+};
+
+/** Schedule rows for administrative (surgery scheduling / admin slot) people.
+ *  _adminSchedule and _adminShifts use LONG day keys ('Monday', 'Tuesday', …).
+ *  All name comparisons use .trim().toLowerCase() to guard against whitespace mismatches. */
+function AdminWeekRows({ person, triageData, monday }) {
+  const personNameKey = person.name.trim().toLowerCase();
+  const adminSchedule = triageData?._adminSchedule ?? {};
+  const adminShiftsAll = triageData?._adminShifts ?? {};
+  const shiftKey = Object.keys(adminShiftsAll).find(k => k.trim().toLowerCase() === personNameKey);
+  const adminShiftOverrides = shiftKey ? adminShiftsAll[shiftKey] : {};
+
+  return (
+    <div>
+      {Object.entries(TRIAGE_DAY_MAP).map(([longDay, shortDay], dayIdx) => {
+        let dateLabel = '';
+        if (monday) {
+          const d = new Date(monday);
+          d.setUTCDate(monday.getUTCDate() + dayIdx);
+          dateLabel = ` ${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
+        }
+        const dayData = adminSchedule[longDay] ?? {};
+        const matchedLabels = [...new Set(
+          Object.entries(ADMIN_ROLE_LABELS)
+            .filter(([key]) => (dayData[key] ?? []).some(n => n.trim().toLowerCase() === personNameKey))
+            .map(([, label]) => label)
+        )];
+
+        const override = adminShiftOverrides[longDay];
+        const shiftStart = override?.start ?? person.shiftStart ?? null;
+        const shiftEnd   = override?.end   ?? person.shiftEnd   ?? null;
+        const shiftLabel = shiftStart != null && shiftEnd != null
+          ? `${minutesToTime(shiftStart)} – ${minutesToTime(shiftEnd)}`
+          : shiftStart != null ? `From ${minutesToTime(shiftStart)}`
+          : shiftEnd != null   ? `Until ${minutesToTime(shiftEnd)}`
+          : null;
+
+        return (
+          <div key={longDay} className="day-schedule-row">
+            <div className="day-schedule-label">{shortDay}{dateLabel}</div>
+            {matchedLabels.length > 0 ? (
+              <div className="day-schedule-detail">
+                <div>{matchedLabels.join(', ')}{shiftLabel ? ` · ${shiftLabel}` : ''}</div>
+              </div>
+            ) : (
+              <div className="day-schedule-off">Off</div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export function WeekRows({ personIds, clinics, additionalTasks, monday }) {
   const pidSet = new Set(personIds);
   return (
@@ -252,17 +482,17 @@ export function WeekRows({ personIds, clinics, additionalTasks, monday }) {
                 let time;
                 if (slotType === 'scribe') {
                   time = formatScribeTimeDisplay(slotVal) ?? '1st Patient – Close';
-                } else if (slotType === 'opener') {
+                } else if (slotType === 'opener' || slotType === 'opener2') {
                   time = formatOpenerTimeDisplay(c, slotVal);
                 } else if (slotType === 'openingFrontDesk') {
                   time = formatOpeningFDTimeDisplay(slotVal, c);
-                } else if (slotType === 'closing') {
+                } else if (slotType === 'closing' || slotType === 'closing2') {
                   time = formatClosingOverlayDisplay(slotVal, c);
                 } else if (slotType === 'closingFrontDesk') {
                   time = formatClosingFDOverlayDisplay(slotVal);
                 } else if (slotType === 'frontDesk') {
                   time = formatVariableSlotTime(slotVal) ?? 'Open – Close';
-                } else if (slotType === 'middle' || slotType === 'training') {
+                } else if (slotType === 'middle' || slotType === 'training' || slotType === 'training2') {
                   time = formatVariableSlotTime(slotVal) ?? 'Time not set';
                 } else if (OBS_SLOT_TYPES.includes(slotType)) {
                   time = 'Open – Close';
@@ -271,7 +501,7 @@ export function WeekRows({ personIds, clinics, additionalTasks, monday }) {
                 }
                 const sortKey = slotEffectiveRange(slotType, c).start;
                 assignments.push({
-                  label: getSlotLabel(slotType, c.location),
+                  label: getSlotLabel(slotType === 'opener2' ? 'opener' : slotType === 'closing2' ? 'closing' : slotType, c.location),
                   time,
                   sortKey,
                 });
@@ -312,6 +542,101 @@ export function WeekRows({ personIds, clinics, additionalTasks, monday }) {
   );
 }
 
+/**
+ * Cross-board hours: union of all time ranges per day across clinic + triage + admin sources.
+ * Prevents double-counting when the same person covers overlapping shifts on different boards.
+ */
+function calcCrossBoardHours(clinicPersonIds, triageRecord, adminRecord, triageData, boardClinics, effectiveAdditionalTasks) {
+  const pidSet = new Set(clinicPersonIds);
+  const triageName   = triageRecord?.name ?? null;
+  const adminNameKey = adminRecord?.name.trim().toLowerCase() ?? null;
+
+  const triageShiftOverrides = triageName ? (triageData?._shifts?.[triageName] ?? {}) : {};
+  const adminShiftsAll       = triageData?._adminShifts ?? {};
+  const adminShiftKey        = adminNameKey
+    ? Object.keys(adminShiftsAll).find(k => k.trim().toLowerCase() === adminNameKey)
+    : null;
+  const adminShiftOverrides  = adminShiftKey ? adminShiftsAll[adminShiftKey] : {};
+  const adminSchedule        = triageData?._adminSchedule ?? {};
+
+  let totalHours = 0;
+
+  DAYS.forEach((shortDay, dayIdx) => {
+    const longDay = LONG_DAYS[dayIdx];
+    const ranges = [];
+
+    // ── Triage ranges ──
+    if (triageName) {
+      const dayData = triageData?.[longDay] ?? {};
+      const hasAssignment = TRIAGE_ROLES.some(r =>
+        (dayData[r.key] ?? []).some(n => n.toLowerCase() === triageName.toLowerCase())
+      );
+      if (hasAssignment) {
+        const override = triageShiftOverrides[longDay];
+        const s = override?.start ?? triageRecord.shiftStart ?? null;
+        const e = override?.end   ?? triageRecord.shiftEnd   ?? null;
+        if (s != null && e != null && e > s) ranges.push({ start: s, end: e });
+      }
+    }
+
+    // ── Admin ranges ──
+    if (adminNameKey) {
+      const dayData = adminSchedule[longDay] ?? {};
+      const hasAssignment = ADMIN_ALL_KEYS.some(key =>
+        (dayData[key] ?? []).some(n => n.trim().toLowerCase() === adminNameKey)
+      );
+      if (hasAssignment) {
+        const override = adminShiftOverrides[longDay];
+        const s = override?.start ?? adminRecord.shiftStart ?? null;
+        const e = override?.end   ?? adminRecord.shiftEnd   ?? null;
+        if (s != null && e != null && e > s) ranges.push({ start: s, end: e });
+      }
+    }
+
+    // ── Clinic slot ranges ──
+    boardClinics
+      .filter(c => c.day === shortDay && c.open)
+      .forEach(c => {
+        getRenderedSlotEntries(c).forEach(([slotType, slotVal]) => {
+          const pid = getSlotPersonId(slotVal);
+          if (!pidSet.has(pid)) return;
+          const { start, end } = slotEffectiveRange(slotType, c);
+          if (start != null && end != null && end > start) {
+            ranges.push({ start, end });
+          }
+        });
+      });
+
+    // ── Additional task ranges ──
+    (effectiveAdditionalTasks ?? [])
+      .filter(t => t.day === shortDay && pidSet.has(t.assignedPersonId))
+      .forEach(t => {
+        if (t.start != null && t.end != null && t.end !== 'close' && t.end > t.start) {
+          ranges.push({ start: t.start, end: t.end });
+        }
+      });
+
+    if (ranges.length === 0) return;
+
+    // Union: sort by start, then merge overlapping/adjacent
+    ranges.sort((a, b) => a.start - b.start);
+    const merged = [{ ...ranges[0] }];
+    for (let i = 1; i < ranges.length; i++) {
+      const last = merged[merged.length - 1];
+      if (ranges[i].start <= last.end) {
+        last.end = Math.max(last.end, ranges[i].end);
+      } else {
+        merged.push({ ...ranges[i] });
+      }
+    }
+
+    const dayMinutes = merged.reduce((sum, r) => sum + (r.end - r.start), 0);
+    totalHours += lunchDeduct(dayMinutes / 60);
+  });
+
+  return Math.round(totalHours * 100) / 100;
+}
+
 function OverlayInner({ person, onClose, onOpenOnCallRotation }) {
   const { data, isAdmin, managerInitials, deletePerson, addLog, currentWeek, effectiveAdditionalTasks, oncall, oncallOverrides, triageData } = useApp();
   const [confirming, setConfirming] = useState(false);
@@ -322,21 +647,44 @@ function OverlayInner({ person, onClose, onOpenOnCallRotation }) {
   const allRecords = data.people.filter(p => p.name.trim().toLowerCase() === nameKey);
 
   const triageRecord   = allRecords.find(p => p.staffType === 'triage') ?? null;
-  const clinicRecords  = allRecords.filter(p => p.staffType !== 'triage');
+  // Clinic records = non-triage AND non-administrative (actual clinic-floor staff only)
+  const clinicRecords  = allRecords.filter(p => p.staffType !== 'triage' && p.staffType !== 'administrative');
   const clinicPersonIds = clinicRecords.map(p => p.id);
+  // Admin record for this person (may differ from clicked person if they also have a triage record)
+  const adminRecord = allRecords.find(p => p.staffType === 'administrative') ?? null;
 
   const isTriage   = person.staffType === 'triage';
-  const isCombined = triageRecord != null && clinicPersonIds.length > 0;
+  const hasClinic  = clinicPersonIds.length > 0;
 
-  // Grade: prefer the non-triage record's grade (the "primary" employment record)
-  const displayGrade = clinicRecords.find(p => p.grade)?.grade ?? person.grade;
+  // Detect admin/surgery scheduling assignment by staffType or by scanning schedule data.
+  const isAdministrative = person.staffType === 'administrative' || adminRecord != null || Object.keys(TRIAGE_DAY_MAP).some(longDay => {
+    const dayData = triageData?._adminSchedule?.[longDay] ?? {};
+    return ADMIN_ALL_KEYS.some(key =>
+      (dayData[key] ?? []).some(n => n.trim().toLowerCase() === nameKey)
+    );
+  });
 
-  const hours = isCombined
-    ? calcTriageWeeklyHours(triageRecord, triageData)
-      + clinicPersonIds.reduce((sum, id) => sum + calcPersonWeeklyHours(id, boardClinics, effectiveAdditionalTasks), 0)
-    : isTriage
-      ? calcTriageWeeklyHours(person, triageData)
-      : clinicPersonIds.reduce((sum, id) => sum + calcPersonWeeklyHours(id, boardClinics, effectiveAdditionalTasks), 0);
+  // isCrossBoard: person has clinic slot assignments AND non-clinical assignments.
+  // These people need a fully unified schedule view regardless of which tab opened the overlay.
+  const isCrossBoard = hasClinic && (triageRecord != null || isAdministrative);
+  // isCombined (legacy): clinic + triage only, no admin — kept for non-cross-board combined people
+  const isCombined = !isCrossBoard && triageRecord != null && hasClinic;
+
+  // Grade: prefer the clinic record's grade, then admin, then clicked person
+  const displayGrade = clinicRecords.find(p => p.grade)?.grade ?? adminRecord?.grade ?? person.grade;
+
+  // Admin record to use for hours/schedule — prefer explicit admin record, else fall back to clicked person if administrative
+  const adminPersonForHours = adminRecord ?? (person.staffType === 'administrative' ? person : null);
+
+  // Hours: cross-board people get per-day union of ranges to avoid double-counting overlapping shifts.
+  // All other people sum their sources independently (no overlap possible).
+  const hours = isCrossBoard
+    ? calcCrossBoardHours(clinicPersonIds, triageRecord, adminPersonForHours, triageData, boardClinics, effectiveAdditionalTasks)
+    : Math.round((
+        (triageRecord ? calcTriageWeeklyHours(triageRecord, triageData) : 0)
+        + (adminPersonForHours ? calcAdminWeeklyHours(adminPersonForHours, triageData) : 0)
+        + clinicPersonIds.reduce((sum, id) => sum + calcPersonWeeklyHours(id, boardClinics, effectiveAdditionalTasks), 0)
+      ) * 100) / 100;
 
   // On-call block — staff view only
   const nextBlock = (!isAdmin && oncall?.rotation?.length && oncall?.anchorWeek)
@@ -377,10 +725,14 @@ function OverlayInner({ person, onClose, onOpenOnCallRotation }) {
             </span>
           </button>
         )}
-        {isCombined ? (
-          <CombinedWeekRows
-            triagePerson={triageRecord}
+        {isCrossBoard ? (
+          // Person works across BOTH boards — show a single unified view of all sources
+          // (clinic slots + triage roles + admin schedule) merged by day. This is identical
+          // regardless of which tab the overlay was opened from.
+          <FullWeekRows
             clinicPersonIds={clinicPersonIds}
+            triageRecord={triageRecord}
+            adminRecord={adminPersonForHours}
             triageData={triageData}
             clinics={boardClinics}
             additionalTasks={effectiveAdditionalTasks}
@@ -390,6 +742,21 @@ function OverlayInner({ person, onClose, onOpenOnCallRotation }) {
           <TriageWeekRows
             person={person}
             triageData={triageData}
+            monday={currentWeek ? mondayOfWeek(currentWeek) : null}
+          />
+        ) : isAdministrative ? (
+          <AdminWeekRows
+            person={adminPersonForHours ?? person}
+            triageData={triageData}
+            monday={currentWeek ? mondayOfWeek(currentWeek) : null}
+          />
+        ) : isCombined ? (
+          <CombinedWeekRows
+            triagePerson={triageRecord}
+            clinicPersonIds={clinicPersonIds}
+            triageData={triageData}
+            clinics={boardClinics}
+            additionalTasks={effectiveAdditionalTasks}
             monday={currentWeek ? mondayOfWeek(currentWeek) : null}
           />
         ) : (

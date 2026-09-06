@@ -1,0 +1,23 @@
+{
+  "name": "Shiftcraft",
+  "short_name": "Shiftcraft",
+  "description": "Clinic schedule management",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#3451d1",
+  "theme_color": "#4f6ef7",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

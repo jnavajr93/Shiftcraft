@@ -4,7 +4,7 @@ import { Search, AlertTriangle, PhoneCall } from 'lucide-react';
 import { useApp, mondayOfWeek, isoWeek } from '../context/AppContext.jsx';
 import { DAYS } from '../data/seed.js';
 import ClinicCard from './ClinicCard.jsx';
-import { getOnCallForWeek, getPersonNextBlock, formatBlockRange } from '../utils/oncall.js';
+import { getOnCallForWeek, getOnCallForDate, getPersonNextBlock, formatBlockRange } from '../utils/oncall.js';
 
 const LOCATION_ORDER = ['Phoenix', 'Chandler', 'Estrella', 'Scottsdale', 'OBS'];
 
@@ -58,7 +58,7 @@ export default function Board({ search, setSearch, onPersonClick, onEditClinic, 
   const searchSuggestions = (search.trim())
     ? Object.values(
         (data.people ?? [])
-          .filter(p => p.name.toLowerCase().includes(search.toLowerCase()))
+          .filter(p => p.staffType !== 'triage' && p.name.toLowerCase().includes(search.toLowerCase()))
           .reduce((acc, p) => {
             const key = p.name.toLowerCase();
             if (!acc[key] || (p.staffType ?? 'tech') !== 'admin') acc[key] = p;
@@ -130,18 +130,31 @@ export default function Board({ search, setSearch, onPersonClick, onEditClinic, 
     return () => clearTimeout(t);
   }, [currentWeek, todayDay]);
 
-  // On-call pill — staff view only; shows who's on call for the current viewed week
+  // Effective date for on-call pills: always today so the pill always reflects
+  // who is actually on call right now, regardless of which week is being viewed.
+  const oncallEffectiveDate = (() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  })();
+
+  // On-call pills — staff view only
   const onCallForWeek = (!isAdmin && oncall?.rotation?.length && oncall?.anchorWeek)
-    ? getOnCallForWeek(currentWeek, oncall, oncallOverrides ?? [])
+    ? getOnCallForDate(oncallEffectiveDate, oncall, oncallOverrides ?? [], oncall?.techDateOverrides ?? [])
     : null;
   const onCallPersonColor = onCallForWeek
     ? ((data.people ?? []).find(p => p.name.trim().toLowerCase() === onCallForWeek.person.trim().toLowerCase())?.color ?? '#f59e0b')
     : null;
-  // Date range for the current on-call block (shown in the pill)
   const onCallBlock = (onCallForWeek && oncall?.anchorWeek)
     ? getPersonNextBlock(onCallForWeek.person, oncall, currentWeek)
     : null;
   const onCallDateRange = onCallBlock ? formatBlockRange(onCallBlock.startWeek, onCallBlock.endWeek) : null;
+
+  // Doctor on-call pill — use today for current week, Monday for others
+  const doctorOnCallForWeek = !isAdmin ? (() => {
+    const entries = oncall?.doctorOncall;
+    if (!entries?.length) return null;
+    return entries.find(e => e.start <= oncallEffectiveDate && e.end >= oncallEffectiveDate) ?? null;
+  })() : null;
 
   // Staff view: boardClinics is null when the week has never been posted
   const showNotPosted = !isAdmin && boardClinics === null;
@@ -149,7 +162,7 @@ export default function Board({ search, setSearch, onPersonClick, onEditClinic, 
 
   const matchedPersonIds = search.trim()
     ? data.people
-        .filter(p => p.name.toLowerCase().includes(search.toLowerCase()))
+        .filter(p => p.staffType !== 'triage' && p.name.toLowerCase().includes(search.toLowerCase()))
         .map(p => p.id)
     : [];
 
@@ -201,20 +214,32 @@ export default function Board({ search, setSearch, onPersonClick, onEditClinic, 
         </div>
       </div>
 
-      {/* Standing staff notice + on-call pill — staff view only */}
+      {/* Standing staff notice + on-call pills — staff view only */}
       {!isAdmin && (
         <div className="staff-notice-bar">
           <div className="staff-notice-text">
             <AlertTriangle size={13} />
             <span>The schedule is subject to change with short notice. It is your responsibility to review your schedule daily.</span>
           </div>
-          {onCallForWeek && (
-            <button className="staff-oncall-pill" onClick={onOpenOnCallRotation} title="View on-call rotation">
-              <PhoneCall size={11} />
-              <span className="staff-oncall-pill-dot" style={{ background: onCallPersonColor }} />
-              <span>On Call: {onCallForWeek.person}</span>
-            </button>
-          )}
+          <div className="staff-oncall-pills">
+            {doctorOnCallForWeek && (
+              <span
+                className="staff-oncall-pill staff-doctor-oncall-pill"
+                title={`Dr. On Call: ${doctorOnCallForWeek.person}${doctorOnCallForWeek.note ? ` · ${doctorOnCallForWeek.note}` : ''}`}
+              >
+                <PhoneCall size={11} />
+                <span className="staff-oncall-pill-dot" style={{ background: '#0891b2' }} />
+                <span>Dr. On Call: {doctorOnCallForWeek.person}{doctorOnCallForWeek.note ? ` · ${doctorOnCallForWeek.note}` : ''}</span>
+              </span>
+            )}
+            {onCallForWeek && (
+              <button className="staff-oncall-pill" onClick={onOpenOnCallRotation} title="View on-call rotation">
+                <PhoneCall size={11} />
+                <span className="staff-oncall-pill-dot" style={{ background: onCallPersonColor }} />
+                <span>On Call: {onCallForWeek.person}</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -253,23 +278,31 @@ export default function Board({ search, setSearch, onPersonClick, onEditClinic, 
           <div className="board-grid">
             {orderedLocations.flatMap(loc =>
               DAYS.map(day => {
-                const clinic = clinics.find(
+                const dayClinics = clinics.filter(
                   c => c.day === day && c.location === loc && (isAdmin || c.open)
                 );
                 const isToday = day === todayDay;
-                if (clinic) {
+                if (dayClinics.length > 0) {
                   return (
-                    <ClinicCard
-                      key={clinic.id}
-                      clinic={clinic}
-                      onPersonClick={onPersonClick}
-                      onEditClinic={onEditClinic}
-                      matchedPersonIds={matchedPersonIds}
-                      hasSearch={search.trim().length > 0}
-                      isToday={isToday}
-                      isDoctorOff={doctorOffClinicIds?.has(clinic.id) ?? false}
-                      holidayName={holidayWorkedMap?.get(clinic.id) ?? null}
-                    />
+                    <div
+                      key={`cell-${loc}-${day}`}
+                      className={isToday ? 'col-today-cell' : undefined}
+                      style={{ display: 'flex', flexDirection: 'column', gap: 0 }}
+                    >
+                      {dayClinics.map(clinic => (
+                        <ClinicCard
+                          key={clinic.id}
+                          clinic={clinic}
+                          onPersonClick={onPersonClick}
+                          onEditClinic={onEditClinic}
+                          matchedPersonIds={matchedPersonIds}
+                          hasSearch={search.trim().length > 0}
+                          isToday={isToday}
+                          isDoctorOff={doctorOffClinicIds?.has(clinic.id) ?? false}
+                          holidayName={holidayWorkedMap?.get(clinic.id) ?? null}
+                        />
+                      ))}
+                    </div>
                   );
                 }
                 return (

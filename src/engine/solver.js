@@ -204,7 +204,10 @@ function fillShift(shift, reservations, usedRanges, weekHours, cards, issues, id
       const eligible = cfg.people.filter(
         (person) =>
           isAvailableForShift(person.id, roleId, shift, isObs, usedRanges) &&
-          !exceedsHourCap(person.id, rHrs, weekHours, cfg) &&
+          // OBS is a mandatory full-day commitment (priority 10) — never blocked by hour cap.
+          // If only one scrub/circulator-qualified person exists, they must cover OBS
+          // regardless of weekly hour accumulation. Regular shifts remain cap-bounded.
+          (isObs || !exceedsHourCap(person.id, rHrs, weekHours, cfg)) &&
           canStaff(person, shift.locationId, roleId, day, cfg)
       );
       let candidate;

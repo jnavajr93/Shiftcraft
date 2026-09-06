@@ -230,12 +230,10 @@ function AppContent() {
           }
 
           const nameKey = person.name.trim().toLowerCase();
-          const isObsTarget = clinic.location?.toLowerCase() === 'obs';
-          const targetRange = isObsTarget ? null : slotEffectiveRange(slotType, clinic);
+          const targetRange = slotEffectiveRange(slotType, clinic);
           const dayAssignments = getAssignmentsForPerson(nameKey, clinic.day, data.people, data.clinics);
           const blocked = dayAssignments.some(a => {
             if (a.clinicId === clinicId && a.slotType === slotType) return false;
-            if (isObsTarget || a.isObs) return true;
             return rangesOverlap(targetRange, slotEffectiveRange(a.slotType, a.clinic));
           });
           if (blocked) return;
