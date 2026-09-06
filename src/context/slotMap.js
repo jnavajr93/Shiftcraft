@@ -35,8 +35,11 @@ export function blankStandardSlots() {
     openingFrontDesk: null, closingFrontDesk: null, frontDesk: null,
     scribe:   { personId: null, start: null, end: null },
     opener:   null, closing: null,
-    middle:   { personId: null, start: null, end: null },
-    training: { personId: null, start: null, end: null },
+    opener2:   null,
+    closing2:  null,
+    middle:    { personId: null, start: null, end: null },
+    training:  { personId: null, start: null, end: null },
+    training2: { personId: null, start: null, end: null },
   };
 }
 
@@ -53,7 +56,7 @@ export function extractSlotMap(clinics, tasks) {
   for (const t of (tasks ?? [])) map[`task:${t.id}`] = t.assignedPersonId;
   // Per-week clinic config snapshot: open/closed, start/end times, patient count.
   map.__clinicConfig = Object.fromEntries(
-    clinics.map(c => [c.id, { open: c.open, startTime: c.startTime, endTime: c.endTime, patientCount: c.patientCount }])
+    clinics.map(c => [c.id, { open: c.open, startTime: c.startTime, endTime: c.endTime, patientCount: c.patientCount, provider: c.provider }])
   );
   // Per-week task definitions: store the task list (without assignments) so task
   // instances are isolated to this week. Never stored in the global SCHEDULE_KEY record.
@@ -89,9 +92,24 @@ export function applySlotMap(clinics, tasks, map) {
     const merged = { ...blankStandardSlots(), ...(map[c.id] ?? {}) };
     const activeFD = new Set(getActiveFDSlots(base));
     const ALL_FD = ['openingFrontDesk', 'closingFrontDesk', 'frontDesk'];
+    // Rescue migration: if a person is in an inactive FD slot AND all active FD slots are
+    // empty, move them to the primary active slot instead of discarding them.
+    // This recovers from corrupted data written by previous bugs (e.g. intermediate keystroke
+    // migrations). Primary active slot: closingFrontDesk for split clinics, frontDesk for single.
+    const inactiveWithPerson = ALL_FD.filter(k => !activeFD.has(k) && getSlotPersonId(merged[k]));
+    const activeHasPerson = [...activeFD].some(k => getSlotPersonId(merged[k]));
+    if (inactiveWithPerson.length > 0 && !activeHasPerson) {
+      const pid = getSlotPersonId(merged[inactiveWithPerson[0]]);
+      const primaryActive = activeFD.has('closingFrontDesk') ? 'closingFrontDesk' : 'frontDesk';
+      merged[primaryActive] = pid;
+      console.warn(`[Shiftcraft applySlotMap] Rescued FD assignment from "${inactiveWithPerson[0]}" → "${primaryActive}" on ${base.provider} ${base.day}`);
+    }
     for (const fdKey of ALL_FD) {
       if (!activeFD.has(fdKey) && merged[fdKey]) {
-        console.warn(`[Shiftcraft applySlotMap] Regular clinic ${c.id} (${base.provider} ${base.day}): clearing stale inactive FD slot "${fdKey}"`);
+        const strippedPid = getSlotPersonId(merged[fdKey]);
+        if (strippedPid) {
+          console.warn(`[Shiftcraft applySlotMap] STRIPPING FD person from inactive slot "${fdKey}" on ${base.provider} ${base.day} @ ${base.location} (active FD: ${[...activeFD].join(',')})`);
+        }
         merged[fdKey] = null;
       }
     }
@@ -203,7 +221,7 @@ export function toDefinitionData(globalData, originalClinicDefs, originalTaskDef
     return {
       ...def,
       ...(orig
-        ? { open: orig.open, startTime: orig.startTime, endTime: orig.endTime, patientCount: orig.patientCount }
+        ? { open: orig.open, startTime: orig.startTime, endTime: orig.endTime, patientCount: orig.patientCount, provider: orig.provider }
         : {}),
       slots: def.location === 'OBS' ? blankObsSlots() : blankStandardSlots(),
     };

@@ -15,6 +15,7 @@ function HoursPill({ slotHrs }) {
 }
 import SlotPopover from './SlotPopover.jsx';
 import { getConflictPersonDays } from './ConflictBanner.jsx';
+import { getConflictingRequests } from '../utils/absenceUtils.js';
 
 function PatientBadge({ count }) {
   if (count == null) return null;
@@ -129,7 +130,7 @@ function ClosingTimeEditor({ slotVal, clinicId, clinic, slotType = 'closing', on
 }
 
 function SlotRow({ clinic, slotType, onPersonClick, matchedPersonIds, hasSearch, conflictSet, clinicOpen }) {
-  const { data, isAdmin, assignSlot } = useApp();
+  const { data, isAdmin, assignSlot, absences, weekMonday } = useApp();
   const slotVal = clinic.slots[slotType];
   const personId = getSlotPersonId(slotVal);
   const person = personId ? data.people.find(p => p.id === personId) : null;
@@ -141,10 +142,10 @@ function SlotRow({ clinic, slotType, onPersonClick, matchedPersonIds, hasSearch,
   const triggerRef = useRef(null);
   const setRef = useCallback((el) => { setDropRef(el); triggerRef.current = el; }, [setDropRef]);
 
-  const isVariable = slotType === 'middle' || slotType === 'training';
+  const isVariable = slotType === 'middle' || slotType === 'training' || slotType === 'training2';
   const isScribe = slotType === 'scribe';
-  const isOpener = slotType === 'opener';
-  const isClosing = slotType === 'closing';
+  const isOpener = slotType === 'opener' || slotType === 'opener2';
+  const isClosing = slotType === 'closing' || slotType === 'closing2';
   const isOpeningFrontDesk = slotType === 'openingFrontDesk';
   const isClosingFrontDesk = slotType === 'closingFrontDesk';
   const isFrontDesk = slotType === 'frontDesk';
@@ -154,9 +155,21 @@ function SlotRow({ clinic, slotType, onPersonClick, matchedPersonIds, hasSearch,
     typeof e === 'object' && e.provider === clinic.provider && e.slot === slotType
   );
   // FD slots have no matching role — suppress the warning
-  const hasRoleWarning = person && !isMustPairForThisSlot && !isFDSlot && !person.roles.map(r => r.toLowerCase()).includes(slotType);
+  // opener2/closing2 share the same role as opener/closing
+  const roleKey = slotType === 'opener2' ? 'opener' : slotType === 'closing2' ? 'closing' : slotType;
+  const hasRoleWarning = person && !isMustPairForThisSlot && !isFDSlot && !person.roles.map(r => r.toLowerCase()).includes(roleKey);
   const showWarning = isAdmin && hasRoleWarning;
   const hasConflict = person && conflictSet && conflictSet.has(`${person.id}:${clinic.day}`);
+
+  // Accommodation conflict: amber warning when Request time overlaps this slot
+  const hasAccommodationConflict = (() => {
+    if (!person || !absences?.length || !weekMonday) return false;
+    const { start, end } = slotEffectiveRange(slotType, clinic);
+    return getConflictingRequests(
+      (person.name ?? '').trim().toLowerCase(),
+      clinic.day, weekMonday, absences, start, end,
+    ).length > 0;
+  })();
 
   const slotLabel = getSlotLabel(slotType, clinic.location);
   const slotTime = getSlotTimeLabel(clinic, slotType);
@@ -227,6 +240,7 @@ function SlotRow({ clinic, slotType, onPersonClick, matchedPersonIds, hasSearch,
               <div className="dot" style={{ background: person.color }} />
               {person.name}
               {hasConflict && <AlertTriangle size={11} style={{ color: 'var(--red)', flexShrink: 0 }} />}
+              {!hasConflict && hasAccommodationConflict && <AlertTriangle size={11} style={{ color: 'var(--amber)', flexShrink: 0 }} />}
             </div>
           ) : (
             <div className={[
@@ -373,7 +387,7 @@ function SlotRow({ clinic, slotType, onPersonClick, matchedPersonIds, hasSearch,
 
 const OBS_LABELS = {
   preop: 'Pre-Op/PACU',
-  preop2: 'Pre-Op/PACU 2',
+  preop2: 'Pre-Op/PACU',
   sterile: 'Sterile Processing',
   circulator: 'Circulator',
   scrub: 'Scrub Tech',
@@ -403,7 +417,7 @@ function ObsTimeEditor({ slotType, slotVal, clinicId, clinic, onClose }) {
 }
 
 function ObsSlotRow({ clinic, slotType, onPersonClick, matchedPersonIds, hasSearch, conflictSet, clinicOpen }) {
-  const { data, isAdmin, assignSlot } = useApp();
+  const { data, isAdmin, assignSlot, absences, weekMonday } = useApp();
   const slotVal = clinic.slots[slotType];
   const personId = getSlotPersonId(slotVal);
   const person = personId ? data.people.find(p => p.id === personId) : null;
@@ -416,6 +430,14 @@ function ObsSlotRow({ clinic, slotType, onPersonClick, matchedPersonIds, hasSear
   const setRef = useCallback((el) => { setDropRef(el); triggerRef.current = el; }, [setDropRef]);
 
   const hasConflict = person && conflictSet && conflictSet.has(`${person.id}:${clinic.day}`);
+  const hasAccommodationConflict = (() => {
+    if (!person || !absences?.length || !weekMonday) return false;
+    const { start, end } = slotEffectiveRange(slotType, clinic);
+    return getConflictingRequests(
+      (person.name ?? '').trim().toLowerCase(),
+      clinic.day, weekMonday, absences, start, end,
+    ).length > 0;
+  })();
   const isHighlighted = hasSearch && person && matchedPersonIds.includes(personId);
   const isDimmed = hasSearch && person && !matchedPersonIds.includes(personId);
   const interactive = isAdmin && clinicOpen;
@@ -450,6 +472,7 @@ function ObsSlotRow({ clinic, slotType, onPersonClick, matchedPersonIds, hasSear
               <div className="dot" style={{ background: person.color }} />
               {person.name}
               {hasConflict && <AlertTriangle size={11} style={{ color: 'var(--red)', flexShrink: 0 }} />}
+              {!hasConflict && hasAccommodationConflict && <AlertTriangle size={11} style={{ color: 'var(--amber)', flexShrink: 0 }} />}
             </div>
           ) : (
             <div className={['slot-empty', isOver && interactive ? 'droppable' : ''].filter(Boolean).join(' ')}>
@@ -512,11 +535,15 @@ function StandingTaskRow({ clinic, taskDef }) {
   );
   const isChecked = !!existingTask;
 
-  // All tech staff available for assignment
-  const techPeople = useMemo(() =>
-    (data.people ?? []).filter(p => (p.staffType ?? 'tech') === 'tech'),
-    [data.people]
-  );
+  // Only people currently assigned to a slot in this clinic card
+  const techPeople = useMemo(() => {
+    const assignedIds = new Set(
+      Object.values(clinic.slots ?? {})
+        .map(sv => getSlotPersonId(sv))
+        .filter(Boolean)
+    );
+    return (data.people ?? []).filter(p => assignedIds.has(p.id));
+  }, [data.people, clinic.slots]);
 
   const assignedPerson = existingTask?.assignedPersonId
     ? data.people.find(p => p.id === existingTask.assignedPersonId) ?? null
@@ -650,7 +677,7 @@ function StandingTaskRow({ clinic, taskDef }) {
             </div>
           ))}
           {techPeople.length === 0 && (
-            <div style={{ padding: '6px 12px', fontSize: 12, color: 'var(--text-muted)' }}>No tech staff</div>
+            <div style={{ padding: '6px 12px', fontSize: 12, color: 'var(--text-muted)' }}>No staff assigned to this clinic yet</div>
           )}
         </div>
       )}
@@ -679,6 +706,16 @@ export default function ClinicCard({ clinic, onPersonClick, onEditClinic, matche
         <div className="clinic-card-header">
           <div className="clinic-card-header-row">
             <div className="clinic-card-title">{clinic.provider}</div>
+            {isAdmin && onEditClinic && (
+              <button
+                className="clinic-edit-btn"
+                onClick={() => onEditClinic(clinic.id)}
+                title="Edit clinic (change provider for this week)"
+                aria-label="Edit clinic"
+              >
+                <Pencil size={12} />
+              </button>
+            )}
           </div>
           <div className="clinic-card-header-row">
             <div className="clinic-card-sub">{clinic.location}</div>
@@ -761,14 +798,18 @@ export default function ClinicCard({ clinic, onPersonClick, onEditClinic, matche
                 />
               ))
             : (() => {
-                const isDrRMonFri = clinic.provider === 'Dr. R' &&
-                  (clinic.day === 'Mon' || clinic.day === 'Fri');
-                const fdSlots = isDrRMonFri
+                const useSplitFD = (clinic.provider === 'Dr. R' && (clinic.day === 'Mon' || clinic.day === 'Fri'))
+                  || (clinic.provider === 'Dr. A' && clinic.location !== 'Chandler');
+                const fdSlots = useSplitFD
                   ? ['openingFrontDesk', 'closingFrontDesk']
                   : ['frontDesk'];
+                const isScottsdaleFri = clinic.location === 'Scottsdale' && clinic.day === 'Fri';
                 const clinicSlotTypes = [
                   ...fdSlots,
-                  'scribe', 'opener', 'middle', 'training', 'closing',
+                  'scribe',
+                  'opener', ...(isScottsdaleFri ? ['opener2'] : []),
+                  'middle', 'training', 'training2',
+                  'closing', ...(isScottsdaleFri ? ['closing2'] : []),
                 ];
                 const visibleSlotTypes = isAdmin
                   ? clinicSlotTypes

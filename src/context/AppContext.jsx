@@ -694,6 +694,8 @@ export function AppProvider({ children }) {
   // On Call toggle could overwrite the toggle with the pre-toggle DB value, which is
   // exactly the reported bug.  Same pattern as changelogFromRemoteRef.
   const scheduleFromRemoteRef = useRef(false);
+  // Mirror of globalData for access inside Realtime handlers (which can't read state directly).
+  const globalDataRef = useRef(null);
   // Timestamp of the last known Supabase updated_at for the global schedule row.
   // Used to guard against stale-session overwrites: if DB updated_at > this value,
   // saveSchedule will skip the write rather than clobber newer data.
@@ -1081,6 +1083,9 @@ export function AppProvider({ children }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Keep globalDataRef in sync so Realtime handlers can read current state without stale closures.
+  useEffect(() => { globalDataRef.current = globalData; }, [globalData]);
+
   // ─── Persist global definitions to Supabase ──
   const isFirstRender = useRef(true);
   useEffect(() => {
@@ -1204,12 +1209,23 @@ export function AppProvider({ children }) {
             return { ...g, ...applied };
           });
         } else if (key === SCHEDULE_KEY) {
-          // Flag the following setGlobalData as coming from Realtime so the
-          // auto-save useEffect skips the echo write back to Supabase.
-          scheduleFromRemoteRef.current = true;
           // Advance our reference timestamp so the stale-session guard knows
           // we're now in sync with the version that just arrived.
           if (payload.new?.updated_at) scheduleLoadedAtRef.current = payload.new.updated_at;
+          // Detect shadow clinics: clinics that exist locally but are NOT in the broadcast.
+          // Shadow clinics are added by one session and may not yet be in other sessions'
+          // Supabase records. If we have shadows, we must NOT suppress the auto-save echo —
+          // instead let it fire so the shadows get written back into the global record.
+          const broadcastIds = new Set((value.clinics ?? []).map(c => c.id));
+          const localClinics = globalDataRef.current?.clinics ?? [];
+          const shadowClinics = localClinics.filter(c => !broadcastIds.has(c.id));
+          const hasShadows = shadowClinics.length > 0;
+          if (hasShadows) {
+            console.warn('[Shiftcraft SCHEDULE_KEY] Preserving local shadow clinics through broadcast:', shadowClinics.map(c => `${c.provider} ${c.day} ${c.location}`));
+          } else {
+            // No shadows — flag as remote so auto-save skips the echo write.
+            scheduleFromRemoteRef.current = true;
+          }
           // If another manager added new clinics, track them in the original-defs
           // ref so toDefinitionData can correctly restore per-week baselines for them.
           if (originalClinicDefsRef.current && Array.isArray(value.clinics)) {
@@ -1218,7 +1234,7 @@ export function AppProvider({ children }) {
             if (newClinics.length > 0) {
               originalClinicDefsRef.current = [
                 ...originalClinicDefsRef.current,
-                ...newClinics.map(c => ({ id: c.id, open: c.open, startTime: c.startTime, endTime: c.endTime, patientCount: c.patientCount })),
+                ...newClinics.map(c => ({ id: c.id, open: c.open, startTime: c.startTime, endTime: c.endTime, patientCount: c.patientCount, provider: c.provider })),
               ];
             }
           }
@@ -1232,8 +1248,13 @@ export function AppProvider({ children }) {
           setGlobalData(g => {
             if (!g) return g;
             const currentMap = extractSlotMap(g.clinics, g.additionalTasks);
+            // Recompute shadows inside the updater using fresh g.clinics (avoids stale closure).
+            const updaterBroadcastIds = new Set((value.clinics ?? []).map(c => c.id));
+            const localShadowClinics = (g.clinics ?? []).filter(c => !updaterBroadcastIds.has(c.id));
+            const appliedClinics = value.clinics ?? g.clinics;
             const applied = applySlotMap(
-              value.clinics ?? g.clinics,
+              // Append shadow clinics so they survive the broadcast replace.
+              [...appliedClinics, ...localShadowClinics],
               value.additionalTasks ?? g.additionalTasks,
               currentMap,
             );
@@ -1908,6 +1929,21 @@ export function AppProvider({ children }) {
   }, []);
 
   // ─── Clinic mutations ───────────────────────
+  // Update the global baseline (originalClinicDefsRef) for a clinic.
+  // Call this from Setup context so that provider/time edits persist to the global record.
+  // Do NOT call this from the board — board edits are per-week only.
+  const updateClinicBaseline = useCallback((clinicId, changes) => {
+    if (!originalClinicDefsRef.current) return;
+    const BASELINE_FIELDS = new Set(['open', 'startTime', 'endTime', 'patientCount', 'provider']);
+    const baselineChanges = Object.fromEntries(
+      Object.entries(changes).filter(([k]) => BASELINE_FIELDS.has(k))
+    );
+    if (!Object.keys(baselineChanges).length) return;
+    originalClinicDefsRef.current = originalClinicDefsRef.current.map(d =>
+      d.id === clinicId ? { ...d, ...baselineChanges } : d
+    );
+  }, []);
+
   const updateClinic = useCallback(async (clinicId, changes) => {
     if (!globalData) return;
     const prevData = globalData;
@@ -2420,9 +2456,10 @@ export function AppProvider({ children }) {
   // ─── Clinic/location mutations ──────────────
   const addClinic = useCallback((clinic) => {
     setGlobalData(prev => {
-      const dup = prev.clinics.some(c => c.location === clinic.location && c.day === clinic.day);
-      if (dup) {
-        console.warn(`[addClinic] Blocked duplicate clinic: ${clinic.location} ${clinic.day}`);
+      // Allow multiple clinics at the same location:day (shadow clinics for alternating providers).
+      // Only block exact id duplicates.
+      if (prev.clinics.some(c => c.id === clinic.id)) {
+        console.warn(`[addClinic] Blocked duplicate clinic id: ${clinic.id}`);
         return prev;
       }
       // Track the new clinic's initial config as the per-week baseline so that
@@ -2659,7 +2696,7 @@ export function AppProvider({ children }) {
       theme, setTheme,
       currentWeek, weekLabel, weekMonday,
       navigateWeek, jumpToWeek, weekIsEmpty, copyFromTwoWeeksAgo, clearWeek, importWeekData,
-      updateClinic, assignSlot, updateSlotTime,
+      updateClinic, updateClinicBaseline, assignSlot, updateSlotTime,
       assignTask, addTask, removeTask, updateTask, updateTaskTime,
       updatePerson, addPerson, deletePerson, reorderPeople, forceSyncToDb,
       applyBulkAssignments, restoreClinicSlots,

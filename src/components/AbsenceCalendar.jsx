@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo, useLayoutEffect } from 'react';
-import { ChevronLeft, ChevronRight, X, Clock, Plus, Trash2, AlertCircle, History, Building2, PhoneCall, UserCheck, Users, ArrowUpRight, Eye, EyeOff } from 'lucide-react';
+import { ChevronLeft, ChevronRight, X, Clock, Plus, Trash2, AlertCircle, History, Building2, PhoneCall, UserCheck, Users, ArrowUpRight, Eye, EyeOff, ClipboardList } from 'lucide-react';
 import { useApp, mondayOfWeek, isoWeek } from '../context/AppContext.jsx';
 import { minutesToTime, minutesToTimeInput, timeInputToMinutes } from '../data/seed.js';
 import { getFederalHolidays } from '../utils/federalHolidays.js';
@@ -7,6 +7,7 @@ import { CLOSURE_LOCATIONS, buildClosureMap } from '../utils/holidayClosures.js'
 import { getOnCallPerson, getOnCallForDate, getOnCallForWeek, getBlockPosition, addWeeks, formatBlockRange, dateStrToIsoWeek } from '../utils/oncall.js';
 import OnCallManager from './OnCallManager.jsx';
 import { TimeRangePicker, ACCOMMODATION_START_PRESETS, ACCOMMODATION_END_PRESETS } from './TimeRangePicker.jsx';
+import ChangeLogDrawer from './ChangeLogDrawer.jsx';
 
 // ─── Accommodation encoding (Request type) ────────────────────────────────────
 // Stores start/end minutes in the note field as '__req__:START:END' so no DB
@@ -31,7 +32,7 @@ function decodeAccommodation(note) {
   };
 }
 
-function formatAccommodationLabel(note) {
+export function formatAccommodationLabel(note) {
   const acc = decodeAccommodation(note);
   if (!acc) return null;
   if (acc.start != null && acc.end != null) return `${minutesToTime(acc.start)} – ${minutesToTime(acc.end)}`;
@@ -43,15 +44,18 @@ function formatAccommodationLabel(note) {
 // ─── Category definitions ─────────────────────────────────────────────────────
 
 export const ABSENCE_TYPES = [
-  { key: 'Callout',      label: 'Last-Minute Callout', short: 'Callout',    color: '#ef4444' },
-  { key: 'Approved',     label: 'Approved Time Off',   short: 'Approved',   color: '#22c55e' },
-  { key: 'Sick',         label: 'Sick',                short: 'Sick',       color: '#3b82f6' },
-  { key: 'Request',      label: 'Request',             short: 'Request',    color: '#ec4899' },
-  // Partial Day is merged into Approved Time Off — hidden from form/legend; old DB rows
-  // are remapped to 'Approved' at display time via LEGACY_REMAP below.
-  { key: 'Partial',      label: 'Approved Time Off',   short: 'Approved',   color: '#22c55e', hidden: true },
-  { key: 'DoctorOff',    label: 'Doctor Off',          short: 'Dr. Off',    color: '#22b8cf' },
-  { key: 'DoctorOnCall', label: 'Dr. On Call',         short: 'Dr. On Call', color: '#6366f1' },
+  { key: 'Callout',      label: 'Last-Minute Callout', short: 'Callout',       color: '#ef4444' },
+  { key: 'Tardy',        label: 'Tardy',               short: 'Tardy',         color: '#ef4444' },
+  { key: 'Approved',     label: 'Approved Time Off',   short: 'Approved',      color: '#22c55e' },
+  { key: 'Sick',         label: 'Sick',                short: 'Sick',          color: '#3b82f6' },
+  { key: 'Request',      label: 'Request',             short: 'Request',       color: '#ec4899' },
+  // LateShow retired → merged into Tardy. Hidden from form/legend; old DB rows display as Tardy.
+  { key: 'LateShow',     label: 'Tardy',               short: 'Tardy',         color: '#ef4444', hidden: true },
+  // Partial Day merged into Approved Time Off — hidden; old DB rows display as Approved.
+  { key: 'Partial',      label: 'Approved Time Off',   short: 'Approved',      color: '#22c55e', hidden: true },
+  { key: 'DoctorOff',    label: 'Doctor Off',          short: 'Dr. Off',       color: '#22b8cf' },
+  { key: 'DoctorOnCall', label: 'Dr. On Call',         short: 'Dr. On Call',   color: '#6366f1' },
+  { key: 'TechOnCall',   label: 'Tech on Call',        short: 'Tech On Call',  color: '#8b5cf6', hidden: true },
 ];
 
 // Types available for selection in the add/edit form and shown in the legend
@@ -63,7 +67,7 @@ const TYPE_MAP = new Map(ABSENCE_TYPES.map(t => [t.key, t]));
 
 // Maps retired type keys → their active canonical replacement (display + filter only;
 // the DB value is not migrated — existing 'Partial' rows render as 'Approved Time Off').
-const LEGACY_REMAP = { Partial: 'Approved' };
+const LEGACY_REMAP = { Partial: 'Approved', LateShow: 'Tardy' };
 
 const colorOf = (key) => TYPE_MAP.get(LEGACY_REMAP[key] ?? key)?.color ?? '#6b7280';
 const labelOf = (key) => TYPE_MAP.get(LEGACY_REMAP[key] ?? key)?.label ?? key;
@@ -105,10 +109,11 @@ function snapToSunday(dateStr) {
 
 // Research assignments shown in purple (freed by Partial Day merge)
 const RESEARCH_COLOR = '#8b5cf6';
+const NOTE_COLOR = '#94a3b8';  // light slate grey — close to former Closed color
 
 // Personal absence categories shown in the Roster view — excludes doctor-off,
 // request, and other non-personal types.
-const PERSONAL_ABSENCE_TYPES = ['Callout', 'Sick', 'Approved'];
+const PERSONAL_ABSENCE_TYPES = ['Callout', 'Tardy', 'Sick', 'Approved'];
 
 // Local-date today string — consistent with how the calendar uses it
 function localTodayStr() {
@@ -190,7 +195,7 @@ function buildGrid(year, month) {
 // ─── Legend (filter chips) ────────────────────────────────────────────────────
 
 // Types visible in the legend for staff view (no personal absences)
-const STAFF_LEGEND_KEYS = new Set(['DoctorOff', 'DoctorOnCall', 'Closed', 'Holiday', 'Research', 'OnCall', 'DoctorOncallRotation']);
+const STAFF_LEGEND_KEYS = new Set(['DoctorOff', 'DoctorOnCall', 'Holiday', 'Research', 'OnCall', 'DoctorOncallRotation', 'Note']);
 
 // Small eye icon shown on each legend chip to communicate toggle-ability
 function ChipEye({ active }) {
@@ -234,15 +239,15 @@ function Legend({ activeCategories, onToggle, researchTableReady, oncallConfigur
           <ChipEye active={active} />
         </button>
       ); })()}
-      {/* Closed chip */}
-      {(() => { const active = activeCategories.has('Closed'); return (
+      {/* Note chip */}
+      {(() => { const active = activeCategories.has('Note'); return (
         <button
           className={`absence-legend-item${active ? '' : ' absence-legend-item--off'}`}
-          onClick={() => onToggle('Closed')}
-          title={active ? 'Hide Clinic Closures' : 'Show Clinic Closures'}
+          onClick={() => onToggle('Note')}
+          title={active ? 'Hide Notes' : 'Show Notes'}
         >
-          <span className="absence-legend-dot" style={{ background: CLOSED_COLOR }} />
-          <span>Closed</span>
+          <span className="absence-legend-dot" style={{ background: NOTE_COLOR }} />
+          <span>Note</span>
           <ChipEye active={active} />
         </button>
       ); })()}
@@ -287,6 +292,59 @@ function Legend({ activeCategories, onToggle, researchTableReady, oncallConfigur
           <ChipEye active={active} />
         </button>
       ); })()}
+    </div>
+  );
+}
+
+// ─── Note Modal ───────────────────────────────────────────────────────────────
+const NOTE_MAX_CHARS = 80;
+
+function NoteModal({ dateStr, managerInitials, onSave, onClose }) {
+  const [text, setText] = useState('');
+  const [saving, setSaving] = useState(false);
+  const d = parseUTC(dateStr);
+  const dateLabel = `${DOW[d.getUTCDay()]}, ${MONTHS[d.getUTCMonth()].slice(0, 3)} ${d.getUTCDate()}`;
+
+  const handleSave = async () => {
+    if (!text.trim()) return;
+    setSaving(true);
+    await onSave({ date: dateStr, kind: 'note', label: text.trim(), entered_by: managerInitials ?? null });
+    setSaving(false);
+  };
+
+  return (
+    <div className="overlay-backdrop" style={{ zIndex: 320 }} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="overlay-modal" style={{ maxWidth: 380 }} onClick={e => e.stopPropagation()}>
+        <div className="overlay-header">
+          <span style={{ fontWeight: 600, fontSize: 15 }}>Add Note</span>
+          <button className="overlay-close" onClick={onClose}><X size={16} /></button>
+        </div>
+        <div className="overlay-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{dateLabel}</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <label style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+              Note
+            </label>
+            <textarea
+              autoFocus
+              maxLength={NOTE_MAX_CHARS}
+              value={text}
+              onChange={e => setText(e.target.value)}
+              placeholder="Enter a note for this date…"
+              style={{ padding: '8px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-surface)', color: 'var(--text-primary)', fontSize: 13, resize: 'vertical', minHeight: 80, fontFamily: 'inherit' }}
+            />
+            <div style={{ fontSize: 10, color: 'var(--text-muted)', textAlign: 'right' }}>{text.length}/{NOTE_MAX_CHARS}</div>
+          </div>
+          <button
+            className="btn btn-primary"
+            style={{ width: '100%' }}
+            onClick={handleSave}
+            disabled={!text.trim() || saving}
+          >
+            {saving ? 'Saving…' : 'Save Note'}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -624,11 +682,16 @@ function AbsenceModal({ mode, initStart, initEnd, initType, hideTypePicker, rest
   const person = people.find(p => p.name.trim().toLowerCase() === personKey);
   const canSubmit = personKey && startD && endD && startD <= endD && SELECTABLE_TYPES.some(s => s.key === type);
 
+  // When opened from a dedicated button (hideTypePicker), use the type's label as the noun.
+  const entryNoun = hideTypePicker
+    ? (TYPE_MAP.get(type)?.label ?? 'Absence')
+    : 'Absence';
+
   return (
     <div className="overlay-backdrop" style={{ zIndex: 310 }} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="overlay-modal" style={{ maxWidth: 420 }} onClick={e => e.stopPropagation()}>
         <div className="overlay-header">
-          <span style={{ fontWeight: 600, fontSize: 15 }}>{isEdit ? 'Edit Absence' : 'Add Absence'}</span>
+          <span style={{ fontWeight: 600, fontSize: 15 }}>{isEdit ? `Edit ${entryNoun}` : `Add ${entryNoun}`}</span>
           <button className="overlay-close" onClick={onClose}><X size={16} /></button>
         </div>
         <div className="overlay-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -781,7 +844,7 @@ function AbsenceModal({ mode, initStart, initEnd, initType, hideTypePicker, rest
             <div>
               <label className="setup-label">Note <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(optional)</span></label>
               <input className="setup-input" value={note} onChange={e => setNote(e.target.value)}
-                placeholder="E.g. FMLA, Pre-Approved…" />
+                placeholder="" />
             </div>
           )}
 
@@ -834,7 +897,7 @@ function AbsenceModal({ mode, initStart, initEnd, initType, hideTypePicker, rest
             <button className="btn btn-pill" onClick={onClose}>Cancel</button>
             {!dupWarning && (
               <button className="btn btn-primary btn-pill" onClick={() => handleSubmit(false)} disabled={!canSubmit || saving}>
-                {saving ? 'Saving…' : isEdit ? 'Save Changes' : 'Add Absence'}
+                {saving ? 'Saving…' : isEdit ? 'Save Changes' : `Add ${entryNoun}`}
               </button>
             )}
           </div>
@@ -1144,7 +1207,7 @@ function CalBarTooltip({ tip }) {
 
 // ─── Week row with spanning bars ──────────────────────────────────────────────
 
-function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, onDayClick, onDayDoubleClick, onAbsenceClick, activeCategories, currentWeekDates, dayPanelDate, oncallSettings, oncallOverrides, techDateOverrides, people, isAdmin, onTechBarClick, eligiblePool, dragRange, onCellMouseDown, onCellMouseEnter, suppressClickRef, researchAssignments, onResearchClick, showOncallPanel, doctorOncall, onDoctorOncallBarClick }) {
+function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, onDayClick, onDayDoubleClick, onAbsenceClick, activeCategories, currentWeekDates, dayPanelDate, oncallSettings, oncallOverrides, techDateOverrides, people, isAdmin, onTechBarClick, eligiblePool, dragRange, onCellMouseDown, onCellMouseEnter, suppressClickRef, researchAssignments, onResearchClick, showOncallPanel, doctorOncall, onDoctorOncallBarClick, notesByDate }) {
   const weekStart = toDateStr(week[0]);
   const weekEnd   = toDateStr(week[6]);
   const clickTimerRef = useRef(null);
@@ -1209,19 +1272,31 @@ function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, o
   // Highlight if any day of this calendar row falls in the board's current week
   const isCurrentWeek = week.some(d => currentWeekDates.has(toDateStr(d)));
 
+  // Current-month date range within this week — used to prevent bars from
+  // appearing twice at month boundaries (same week shows in both month panels).
+  const thisMonthDays = week.filter(d => d.getUTCMonth() === viewMonth);
+  const thisMonthStart = thisMonthDays.length > 0 ? toDateStr(thisMonthDays[0]) : null;
+  const thisMonthEnd   = thisMonthDays.length > 0 ? toDateStr(thisMonthDays[thisMonthDays.length - 1]) : null;
+  const inThisMonth = (start, end) =>
+    thisMonthStart != null && end >= thisMonthStart && start <= thisMonthEnd;
+
   const weekAbsences = absences
-    .filter(a => a.end_date >= weekStart && a.start_date <= weekEnd && activeCategories.has(canonicalType(a.type)))
+    .filter(a => isAdmin && a.end_date >= weekStart && a.start_date <= weekEnd
+      && activeCategories.has(canonicalType(a.type))
+      && (canonicalType(a.type) !== 'Request' || isAdmin)
+      && inThisMonth(a.start_date, a.end_date))
     .sort((a, b) => a.start_date.localeCompare(b.start_date) || a.person_name.localeCompare(b.person_name));
 
   // Closure bars — holidays and office closures controlled by separate toggles
   const weekClosures = closures.filter(c => {
     if (c.endDate < weekStart || c.startDate > weekEnd) return false;
+    if (!inThisMonth(c.startDate, c.endDate)) return false;
     return c.kind === 'holiday' ? activeCategories.has('Holiday') : activeCategories.has('Closed');
   });
 
   // Research bars for this week
   const weekResearch = (activeCategories.has('Research') && researchAssignments?.length)
-    ? researchAssignments.filter(ra => ra.date >= weekStart && ra.date <= weekEnd)
+    ? researchAssignments.filter(ra => ra.date >= weekStart && ra.date <= weekEnd && inThisMonth(ra.date, ra.date))
     : [];
 
   // Click on cell → open day panel
@@ -1244,7 +1319,7 @@ function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, o
   // Doctor on-call entries that overlap this week (teal bars, lane 0+)
   const showDoctorOncallBars = activeCategories.has('DoctorOncallRotation') && !!(doctorOncall?.length);
   const weekDoctorOncall = showDoctorOncallBars
-    ? (doctorOncall ?? []).filter(e => e.end >= weekStart && e.start <= weekEnd)
+    ? (doctorOncall ?? []).filter(e => e.end >= weekStart && e.start <= weekEnd && inThisMonth(e.start, e.end))
     : [];
 
   // Lane layout: doctor on-call entries first, then tech on-call, then closures/absences/research
@@ -1252,12 +1327,18 @@ function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, o
   const techBarLane = docBarCount; // tech on-call starts after all doctor on-call bars
   const techBarCount = hasOnCallBar ? 1 : 0; // still 1 lane regardless of split count
   const barOffset = docBarCount + techBarCount; // closures/absences/research start here
-  const allBars = docBarCount + techBarCount + weekOfficeClosed.length + weekAbsences.length + weekResearch.length;
+
+  // Notes for days in this week — only for days belonging to this panel's viewMonth
+  // to prevent a note from appearing twice in the overflow row of the adjacent month panel
+  const weekNotes = (activeCategories.has('Note') && notesByDate)
+    ? week.flatMap(d => d.getUTCMonth() === viewMonth ? (notesByDate.get(toDateStr(d)) ?? []) : [])
+    : [];
+
+  const allBars = docBarCount + techBarCount + weekOfficeClosed.length + weekAbsences.length + weekResearch.length + weekNotes.length;
 
   return (
     <div
       className={`absence-week-row${isCurrentWeek ? ' absence-week-row--current-week' : ''}`}
-      style={{ minHeight: `${Math.max(88, 34 + allBars * 22)}px` }}
     >
       {week.map((day, col) => {
         const ds = toDateStr(day);
@@ -1429,11 +1510,13 @@ function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, o
             const person   = personByKey.get(absence.person_name);
             const color    = colorOf(absence.type);
             const accommodationStr = absence.type === 'Request' ? formatAccommodationLabel(absence.note) : null;
-            const label    = `${person?.name ?? absence.person_name} · ${shortOf(absence.type)}${accommodationStr ? ` · ${accommodationStr}` : ''}`;
+            const requestSuffix = absence.type === 'Request' ? (accommodationStr ? ` · ${accommodationStr}` : ' · Off') : '';
+            const label    = `${person?.name ?? absence.person_name} · ${shortOf(absence.type)}${requestSuffix}`;
             const isStart  = absence.start_date >= weekStart;
             const isEnd    = absence.end_date   <= weekEnd;
             const absName  = person?.name ?? absence.person_name;
-            const absTipDetail = `${shortOf(absence.type)} · ${formatRange(absence.start_date, absence.end_date)}${accommodationStr ? ` · ${accommodationStr}` : ''}`;
+            const noteStr = (absence.note && absence.type !== 'Request') ? ` · ${absence.note}` : '';
+            const absTipDetail = `${shortOf(absence.type)} · ${formatRange(absence.start_date, absence.end_date)}${requestSuffix}${noteStr}`;
 
             return (
               <div
@@ -1489,6 +1572,31 @@ function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, o
                 onMouseLeave={hideBarTip}
               >
                 <span className="absence-bar-label">{label}</span>
+              </div>
+            );
+          })}
+
+          {/* Note bars — single-day, grey, rendered in bars layer so they are never buried */}
+          {weekNotes.map((note, idx) => {
+            const laneIdx = barOffset + weekOfficeClosed.length + weekAbsences.length + weekResearch.length + idx;
+            const startCol = week.findIndex(d => toDateStr(d) === note.date);
+            if (startCol < 0) return null;
+            return (
+              <div
+                key={`note-${note.id}`}
+                className="absence-bar"
+                style={{
+                  left:        `calc(${startCol} / 7 * 100% + 2px)`,
+                  width:       `calc(1 / 7 * 100% - 4px)`,
+                  top:         `${30 + laneIdx * 22}px`,
+                  background:  NOTE_COLOR,
+                  borderRadius: 3,
+                  pointerEvents: 'none',
+                  opacity: 0.85,
+                }}
+                title={note.label}
+              >
+                <span className="absence-bar-label">{note.label}</span>
               </div>
             );
           })}
@@ -1623,8 +1731,12 @@ function UpcomingPanel({ absences, closures, personByKey, todayStr, onAbsenceCli
 
 // ─── Day panel (anchored near clicked cell) ───────────────────────────────────
 
-function DayPanel({ dateStr, rect, absences, personByKey, holidayDetail, dayClosures, isAdmin, managerInitials, onClose, onJumpAndClose, onAddAbsence, onAddRequest, onAddDoctorOff, onAddDoctorOnCall, onAbsenceClick, onToggleHolidayOpen, onMoveHoliday, onResetMove, onSetHolidayScope, onAddClosure, onDeleteClosure, onAddResearch, researchTableReady }) {
-  const dayAbsences = absences.filter(a => a.start_date <= dateStr && a.end_date >= dateStr);
+function DayPanel({ dateStr, rect, absences, personByKey, holidayDetail, dayClosures, dayNotes, isAdmin, managerInitials, onClose, onJumpAndClose, onAddAbsence, onAddRequest, onAddDoctorOff, onAddDoctorOnCall, onAddTechOnCall, onAbsenceClick, onToggleHolidayOpen, onMoveHoliday, onResetMove, onSetHolidayScope, onAddClosure, onDeleteClosure, onAddResearch, researchTableReady, onAddNote, onDeleteNote }) {
+  // Staff (non-admin) cannot see individual absence entries (Callout, Sick, Approved, Tardy, etc.)
+  // They can only see the informational categories visible in the legend (Holiday, Note, Research, On Call).
+  const dayAbsences = isAdmin
+    ? absences.filter(a => a.start_date <= dateStr && a.end_date >= dateStr)
+    : [];
   const d = parseUTC(dateStr);
   const dateLabel = `${DOW[d.getUTCDay()]}, ${MONTHS[d.getUTCMonth()].slice(0, 3)} ${d.getUTCDate()}`;
 
@@ -1757,11 +1869,33 @@ function DayPanel({ dateStr, rect, absences, personByKey, holidayDetail, dayClos
         </div>
       )}
 
+      {/* Notes for this day */}
+      {dayNotes?.length > 0 && (
+        <div className="day-panel-closures">
+          {dayNotes.map(n => (
+            <div key={n.id} className="day-panel-closure-item">
+              <span style={{ fontSize: 11, color: NOTE_COLOR, flexShrink: 0 }}>●</span>
+              <span className="day-panel-closure-label" style={{ color: NOTE_COLOR }}>{n.label}</span>
+              {isAdmin && (
+                <button
+                  className="btn btn-icon"
+                  style={{ minHeight: 20, padding: '1px 3px', marginLeft: 'auto', color: 'var(--text-muted)' }}
+                  onClick={() => onDeleteNote(n.id)}
+                  title="Delete Note"
+                >
+                  <Trash2 size={11} />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="day-panel-absence-list">
-        {dayAbsences.length === 0 && dayClosures.length === 0 && (
-          <div className="day-panel-empty">No Absences This Day</div>
+        {dayAbsences.length === 0 && dayClosures.length === 0 && (!dayNotes || dayNotes.length === 0) && (
+          <div className="day-panel-empty">{isAdmin ? 'No Absences This Day' : 'No entries this day'}</div>
         )}
-        {dayAbsences.length === 0 && dayClosures.length > 0 && (
+        {isAdmin && dayAbsences.length === 0 && dayClosures.length > 0 && (
           <div className="day-panel-empty">No staff absences</div>
         )}
         {dayAbsences.map(a => {
@@ -1782,62 +1916,53 @@ function DayPanel({ dateStr, rect, absences, personByKey, holidayDetail, dayClos
       </div>
 
       <div className="day-panel-actions">
-        {/* Fully stacked — each button 100% width, nothing clips regardless of panel width */}
-        {/* Ordered by frequency of use: Add Absence · Request · Doctor Off · Dr. On Call · Tech On Call · Research · Clinic Closed */}
         {isAdmin && (
-          <button
-            className="btn btn-pill btn-primary"
-            style={{ fontSize: 11, minHeight: 26, gap: 4, width: '100%' }}
-            onClick={() => onAddAbsence(dateStr)}
-          >
-            <Plus size={11} /> Add Absence
-          </button>
-        )}
-        {isAdmin && onAddRequest && (
-          <button
-            className="btn btn-pill"
-            style={{ fontSize: 11, minHeight: 26, gap: 4, color: colorOf('Request'), borderColor: colorOf('Request'), width: '100%' }}
-            onClick={() => onAddRequest(dateStr)}
-          >
-            <Plus size={11} /> Request
-          </button>
-        )}
-        {isAdmin && (
-          <button
-            className="btn btn-pill"
-            style={{ fontSize: 11, minHeight: 26, gap: 4, color: colorOf('DoctorOff'), borderColor: colorOf('DoctorOff'), width: '100%' }}
-            onClick={() => onAddDoctorOff(dateStr)}
-          >
-            <Plus size={11} /> Doctor Off
-          </button>
-        )}
-        {isAdmin && (
-          <button
-            className="btn btn-pill"
-            style={{ fontSize: 11, minHeight: 26, gap: 4, color: colorOf('DoctorOnCall'), borderColor: colorOf('DoctorOnCall'), width: '100%' }}
-            onClick={() => onAddDoctorOnCall(dateStr)}
-          >
-            <Plus size={11} /> Dr. On Call
-          </button>
-        )}
-
-        {isAdmin && researchTableReady !== false && (
-          <button
-            className="btn btn-pill"
-            style={{ fontSize: 11, minHeight: 26, gap: 4, color: RESEARCH_COLOR, borderColor: RESEARCH_COLOR, width: '100%' }}
-            onClick={() => onAddResearch(dateStr)}
-          >
-            <Plus size={11} /> Research
-          </button>
-        )}
-        {isAdmin && (
-          <button
-            className="btn btn-pill"
-            style={{ fontSize: 11, minHeight: 26, gap: 4, color: CLOSED_COLOR, borderColor: CLOSED_COLOR, width: '100%', opacity: 0.7 }}
-            onClick={() => onAddClosure(dateStr)}
-          >
-            <Building2 size={11} /> Clinic Closed
-          </button>
+          <>
+            <button
+              className="btn btn-pill btn-primary"
+              style={{ fontSize: 11, minHeight: 26, gap: 4, width: '100%' }}
+              onClick={() => onAddAbsence(dateStr)}
+            >
+              <Plus size={11} /> Add Absence
+            </button>
+            <div style={{ borderTop: '0.5px solid var(--border)', margin: '2px 0' }} />
+            {onAddResearch && researchTableReady && (
+              <button
+                className="btn btn-pill"
+                style={{ fontSize: 11, minHeight: 26, gap: 4, width: '100%', color: RESEARCH_COLOR, borderColor: RESEARCH_COLOR }}
+                onClick={() => onAddResearch(dateStr)}
+              >
+                <Plus size={11} /> Research
+              </button>
+            )}
+            {onAddDoctorOnCall && (
+              <button
+                className="btn btn-pill"
+                style={{ fontSize: 11, minHeight: 26, gap: 4, width: '100%', color: DOCTOR_ONCALL_COLOR, borderColor: DOCTOR_ONCALL_COLOR }}
+                onClick={() => onAddDoctorOnCall(dateStr)}
+              >
+                <Plus size={11} /> Dr On Call
+              </button>
+            )}
+            {onAddTechOnCall && (
+              <button
+                className="btn btn-pill"
+                style={{ fontSize: 11, minHeight: 26, gap: 4, width: '100%', color: ONCALL_COLOR, borderColor: ONCALL_COLOR }}
+                onClick={() => onAddTechOnCall(dateStr)}
+              >
+                <Plus size={11} /> Tech on Call
+              </button>
+            )}
+            {onAddNote && (
+              <button
+                className="btn btn-pill"
+                style={{ fontSize: 11, minHeight: 26, gap: 4, width: '100%' }}
+                onClick={() => onAddNote(dateStr)}
+              >
+                <Plus size={11} /> Note
+              </button>
+            )}
+          </>
         )}
       </div>
     </div>
@@ -1983,7 +2108,8 @@ function PersonAbsenceDetail({ personKey, personName, personColor, absences, onB
   ];
 
   const DETAIL_TYPES = [
-    { key: 'Callout',  label: 'Last-Minute Callout', color: colorOf('Callout')  },
+    { key: 'Callout',  label: 'Last-Minute Callout',  color: colorOf('Callout')  },
+    { key: 'Tardy',    label: 'Tardy',                color: colorOf('Tardy')    },
     { key: 'Sick',     label: 'Sick',                 color: colorOf('Sick')     },
     { key: 'Approved', label: 'Approved Time Off',    color: colorOf('Approved') },
   ];
@@ -2208,7 +2334,7 @@ function AbsenceHistory({ absences, people, personByKey, onAbsenceClick, isAdmin
 
 // ─── Drag-range chooser ───────────────────────────────────────────────────────
 
-function RangeChooser({ start, end, x, y, onAddAbsence, onClinicClosed, onClose }) {
+function RangeChooser({ start, end, x, y, onAddAbsence, onClose }) {
   const width = 200;
   const left = Math.min(Math.max(x - width / 2, 8), window.innerWidth - width - 8);
   const top  = Math.min(y + 10, window.innerHeight - 120);
@@ -2222,9 +2348,6 @@ function RangeChooser({ start, end, x, y, onAddAbsence, onClinicClosed, onClose 
       <div className="range-chooser-label">{label}</div>
       <button className="btn btn-pill range-chooser-btn" onClick={onAddAbsence}>
         Add Absence
-      </button>
-      <button className="btn btn-pill range-chooser-btn" style={{ color: CLOSED_COLOR, borderColor: CLOSED_COLOR }} onClick={onClinicClosed}>
-        <Building2 size={11} /> Clinic Closed
       </button>
     </div>
   );
@@ -2249,7 +2372,7 @@ const OVERRIDE_BODY_STYLE = {
   padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 16,
 };
 
-function DocOncallOverrideModal({ initStart, initEnd, existingEntries, onSave, onClose }) {
+function DocOncallOverrideModal({ initStart, initEnd, existingEntries, onSave, onDelete, onClose }) {
   const [startStr, setStartStr] = useState(initStart ?? '');
   const [endStr,   setEndStr]   = useState(initEnd   ?? initStart ?? '');
   const [person,   setPerson]   = useState('');
@@ -2320,9 +2443,22 @@ function DocOncallOverrideModal({ initStart, initEnd, existingEntries, onSave, o
             <div style={{ borderTop: '1px solid var(--border)', paddingTop: 14 }}>
               <div style={{ ...OVERRIDE_LABEL_STYLE, marginBottom: 8 }}>Existing Coverage This Period</div>
               {overlapping.map(o => (
-                <div key={o.id} style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '4px 0', borderBottom: '0.5px solid var(--border)' }}>
-                  <strong style={{ color: 'var(--text-primary)' }}>{o.person}</strong>
-                  <span style={{ marginLeft: 6, color: 'var(--text-muted)' }}>{formatRange(o.start, o.end)}{o.note ? ` · ${o.note}` : ''}</span>
+                <div key={o.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-secondary)', padding: '5px 0', borderBottom: '0.5px solid var(--border)' }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <strong style={{ color: 'var(--text-primary)' }}>{o.person}</strong>
+                    <span style={{ marginLeft: 6, color: 'var(--text-muted)' }}>{formatRange(o.start, o.end)}{o.note ? ` · ${o.note}` : ''}</span>
+                  </div>
+                  {onDelete && (
+                    <button
+                      onClick={() => onDelete(o.id)}
+                      title="Delete this entry"
+                      style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: 3, borderRadius: 4, display: 'flex', alignItems: 'center', flexShrink: 0 }}
+                      onMouseEnter={e => e.currentTarget.style.color = '#ef4444'}
+                      onMouseLeave={e => e.currentTarget.style.color = 'var(--text-muted)'}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
@@ -2423,6 +2559,36 @@ function TechOncallOverrideModal({ weekMonStr, settings, techDateOverrides, elig
             </div>
           </div>
 
+          {/* Existing date-range overrides */}
+          {sortedOverrides.length > 0 && (
+            <div style={{ borderTop: '1px solid var(--border)', paddingTop: 14 }}>
+              <div style={{ ...OVERRIDE_LABEL_STYLE, marginBottom: 8 }}>Existing Overrides</div>
+              {sortedOverrides.map(o => {
+                const personColor = (people ?? []).find(p => p.name.trim().toLowerCase() === o.person?.trim()?.toLowerCase())?.color ?? ONCALL_COLOR;
+                return (
+                  <div key={o.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, padding: '5px 0', borderBottom: '0.5px solid var(--border)' }}>
+                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: personColor, flexShrink: 0 }} />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <strong style={{ color: 'var(--text-primary)' }}>{o.person}</strong>
+                      <span style={{ marginLeft: 6, color: 'var(--text-muted)' }}>{o.start === o.end ? o.start : `${o.start} – ${o.end}`}{o.note ? ` · ${o.note}` : ''}</span>
+                    </div>
+                    {onDelete && (
+                      <button
+                        onClick={() => onDelete(o.id)}
+                        title="Delete this override"
+                        style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: 3, borderRadius: 4, display: 'flex', alignItems: 'center', flexShrink: 0 }}
+                        onMouseEnter={e => e.currentTarget.style.color = '#ef4444'}
+                        onMouseLeave={e => e.currentTarget.style.color = 'var(--text-muted)'}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
         </div>
       </div>
     </div>
@@ -2502,15 +2668,18 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
 
   const todayStr = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
 
-  // Open focused on the month containing the currently viewed board week
-  const initMonday = currentWeek ? mondayOfWeek(currentWeek) : new Date();
+  // Open on the current actual month — not the board week's Monday, which can
+  // fall in the prior month (e.g. the week of Sep 1–5 has Monday Aug 31).
+  // Open on today's month. Use UTC to match how all calendar dates are computed.
+  const _initToday = new Date();
   const [view,           setView]           = useState('calendar'); // 'calendar' | 'history' | 'roster'
   // Roster sub-navigation: null = roster list, object = { key, name, color } for person detail
   const [rosterPerson,   setRosterPerson]   = useState(null);
   const [showOncallPanel, setShowOncallPanel] = useState(false);
-  const [viewYear,  setViewYear]  = useState(initMonday.getUTCFullYear());
-  const [viewMonth, setViewMonth] = useState(initMonday.getUTCMonth());
+  const [viewYear,  setViewYear]  = useState(_initToday.getUTCFullYear());
+  const [viewMonth, setViewMonth] = useState(_initToday.getUTCMonth());
   const [modal,          setModal]          = useState(null); // absence modal
+  const [showCalendarLog, setShowCalendarLog] = useState(false); // calendar change log drawer
   const [closureModal,   setClosureModal]   = useState(null); // { initStart, initEnd }
   const [rangeChooser,   setRangeChooser]   = useState(null); // { start, end, x, y }
   const [dayPanel,       setDayPanel]       = useState(null); // { dateStr, rect }
@@ -2526,13 +2695,14 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
   const currPanelRef    = useRef(null);    // current-month panel element
   const isSettlingRef   = useRef(false);   // true while we programmatically reset scrollTop
   const [techOverrideModal, setTechOverrideModal] = useState(null); // { weekMonStr }
+  const [noteModal, setNoteModal] = useState(null); // null | { dateStr }
   const [docOncallModal, setDocOncallModal] = useState(null); // null | { entry } — entry has id when editing
 
   // Category filter chips — staff view only shows non-personal types
   const CAL_CAT_STORAGE_KEY = isAdmin ? 'shiftcraft.cal.cat.admin' : 'shiftcraft.cal.cat.staff';
   const [activeCategories, setActiveCategories] = useState(() => {
-    const allKeys = new Set([...SELECTABLE_TYPES.map(t => t.key), 'Closed', 'Holiday', 'Research', 'OnCall', 'DoctorOncallRotation']);
-    const staffDefaults = new Set(['DoctorOff', 'DoctorOnCall', 'Closed', 'Holiday', 'Research', 'OnCall', 'DoctorOncallRotation']);
+    const allKeys = new Set([...SELECTABLE_TYPES.map(t => t.key), 'Closed', 'Holiday', 'Research', 'OnCall', 'DoctorOncallRotation', 'Note']);
+    const staffDefaults = new Set(['DoctorOff', 'DoctorOnCall', 'Holiday', 'Research', 'OnCall', 'DoctorOncallRotation', 'Note']);
     try {
       const storageKey = isAdmin ? 'shiftcraft.cal.cat.admin' : 'shiftcraft.cal.cat.staff';
       const saved = localStorage.getItem(storageKey);
@@ -2550,7 +2720,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
         }
       }
     } catch { /* ignore */ }
-    return isAdmin ? new Set([...SELECTABLE_TYPES.map(t => t.key), 'Closed', 'Holiday', 'Research', 'OnCall', 'DoctorOncallRotation']) : staffDefaults;
+    return isAdmin ? new Set([...SELECTABLE_TYPES.map(t => t.key), 'Closed', 'Holiday', 'Research', 'OnCall', 'DoctorOncallRotation', 'Note']) : staffDefaults;
   });
   // Persist to localStorage whenever categories change
   useEffect(() => {
@@ -2600,6 +2770,17 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
     (calendarOverrides ?? []).filter(o => o.kind === 'office_closed').forEach(o => {
       if (!map.has(o.date)) map.set(o.date, []);
       map.get(o.date).push(o);
+    });
+    return map;
+  }, [calendarOverrides]);
+
+  // notesByDate: Map<dateStr, calendarOverride[]>
+  const notesByDate = useMemo(() => {
+    const map = new Map();
+    (calendarOverrides ?? []).filter(o => o.kind === 'note').forEach(o => {
+      const arr = map.get(o.date) ?? [];
+      arr.push(o);
+      map.set(o.date, arr);
     });
     return map;
   }, [calendarOverrides]);
@@ -2952,21 +3133,38 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
 
     let result;
     if (modal?.mode === 'edit') {
+      const old = modal?.absence;
       result = await editAbsence(...args);
       if (!result.error) {
-        const p = personByKey.get(args[1]?.person_name ?? modal?.absence?.person_name);
-        addLog({ action: 'Absence updated', personName: p?.name ?? '?', day: '',
-          detail: `${labelOf(args[1]?.type)} ${formatRange(args[1]?.start_date, args[1]?.end_date)}` });
+        const newPayload = args[1];
+        const name = newPayload?.person_name ?? old?.person_name ?? '?';
+        const typeChanged = old?.type && newPayload?.type && old.type !== newPayload.type
+          ? `${labelOf(old.type)} → ${labelOf(newPayload.type)}`
+          : labelOf(newPayload?.type ?? old?.type);
+        const datesChanged = (old?.start_date !== newPayload?.start_date || old?.end_date !== newPayload?.end_date)
+          ? `${formatRange(old?.start_date, old?.end_date)} → ${formatRange(newPayload?.start_date, newPayload?.end_date)}`
+          : formatRange(newPayload?.start_date, newPayload?.end_date);
+        const noteStr = newPayload?.note ? ` · "${newPayload.note}"` : '';
+        addLog({
+          action: `Updated absence for ${name}: ${typeChanged}, ${datesChanged}${noteStr}`,
+          personName: name, day: '', detail: '',
+          category: 'calendar',
+        });
       }
     } else {
       result = await addAbsence(...args);
       if (!result.error) {
-        const p = personByKey.get(args[0]?.person_name);
-        addLog({ action: 'Absence added', personName: p?.name ?? '?', day: '',
-          detail: `${labelOf(args[0]?.type)} ${formatRange(args[0]?.start_date, args[0]?.end_date)}` });
+        const payload = args[0];
+        const name = payload?.person_name ?? '?';
+        const noteStr = payload?.note ? ` · "${payload.note}"` : '';
+        addLog({
+          action: `Added ${labelOf(payload?.type)} for ${name}: ${formatRange(payload?.start_date, payload?.end_date)}${noteStr}`,
+          personName: name, day: '', detail: '',
+          category: 'calendar',
+        });
         // Ensure the newly added type's category is visible so the bar immediately appears,
         // even if the user had previously toggled that legend category off.
-        const catKey = canonicalType(args[0]?.type);
+        const catKey = canonicalType(payload?.type);
         if (catKey) setActiveCategories(prev => prev.has(catKey) ? prev : new Set([...prev, catKey]));
       }
     }
@@ -2977,9 +3175,13 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
     const absence = modal?.absence;
     const result  = await removeAbsence(id);
     if (!result.error) {
-      const p = personByKey.get(absence?.person_name);
-      addLog({ action: 'Absence removed', personName: p?.name ?? '?', day: '',
-        detail: `${labelOf(absence?.type)} ${formatRange(absence?.start_date, absence?.end_date)}` });
+      const name = absence?.person_name ?? '?';
+      const noteStr = absence?.note ? ` · "${absence.note}"` : '';
+      addLog({
+        action: `Removed ${labelOf(absence?.type)} for ${name}: ${formatRange(absence?.start_date, absence?.end_date)}${noteStr}`,
+        personName: name, day: '', detail: '',
+        category: 'calendar',
+      });
       setModal(null);
     }
   }, [modal, removeAbsence, addLog, personByKey]);
@@ -2987,10 +3189,10 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
   const handleToggleHolidayOpen = useCallback(async (action, id, payload) => {
     if (action === 'add') {
       const { error } = await addCalendarOverride(payload);
-      if (!error) addLog({ action: 'Holiday marked open', personName: '', day: payload?.date ?? '', detail: 'Overridden as working day' });
+      if (!error) addLog({ action: 'Holiday marked open', personName: '', day: payload?.date ?? '', detail: 'Overridden as working day', category: 'calendar' });
     } else {
       const { error } = await removeCalendarOverride(id);
-      if (!error) addLog({ action: 'Holiday open override removed', personName: '', day: '', detail: 'Holiday restored to closed' });
+      if (!error) addLog({ action: 'Holiday open override removed', personName: '', day: '', detail: 'Holiday restored to closed', category: 'calendar' });
     }
   }, [addCalendarOverride, removeCalendarOverride, addLog]);
 
@@ -3002,14 +3204,14 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
       if (error) return;
     }
     const { error } = await addCalendarOverride({ date: newDate, kind: 'holiday_moved', holiday_name: holidayName });
-    if (!error) addLog({ action: 'Holiday moved', personName: '', day: newDate, detail: `${holidayName} → ${newDate}` });
+    if (!error) addLog({ action: `Holiday moved: ${holidayName} → ${newDate}`, personName: '', day: newDate, detail: '', category: 'calendar' });
   }, [calendarOverrides, removeCalendarOverride, addCalendarOverride, addLog]);
 
   // Reset a moved holiday back to its computed date
   const handleResetMove = useCallback(async (overrideId) => {
     const override = (calendarOverrides ?? []).find(o => o.id === overrideId);
     const { error } = await removeCalendarOverride(overrideId);
-    if (!error) addLog({ action: 'Holiday move reset', personName: '', day: '', detail: override?.holiday_name ?? '' });
+    if (!error) addLog({ action: `Holiday move reset: ${override?.holiday_name ?? ''}`, personName: '', day: '', detail: '', category: 'calendar' });
   }, [calendarOverrides, removeCalendarOverride, addLog]);
 
   // Set location scope for a holiday (null = all; array = specific closed locations)
@@ -3043,6 +3245,26 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
     if (!error) addLog({ action: 'Office closure removed', personName: '', day: override?.date ?? '', detail: override?.label ?? '' });
   }, [calendarOverrides, removeCalendarOverride, addLog]);
 
+  const handleAddNote = useCallback((ds) => {
+    setDayPanel(null);
+    setNoteModal({ dateStr: ds });
+  }, []);
+
+  const handleSaveNote = useCallback(async (payload) => {
+    const { error } = await addCalendarOverride(payload);
+    if (!error) {
+      addLog({ action: 'Note added', personName: '', day: payload.date ?? '', detail: payload.label ?? '' });
+      setNoteModal(null);
+      setActiveCategories(prev => prev.has('Note') ? prev : new Set([...prev, 'Note']));
+    }
+  }, [addCalendarOverride, addLog]);
+
+  const handleDeleteNote = useCallback(async (id) => {
+    const override = (calendarOverrides ?? []).find(o => o.id === id);
+    const { error } = await removeCalendarOverride(id);
+    if (!error) addLog({ action: 'Note removed', personName: '', day: override?.date ?? '', detail: override?.label ?? '' });
+  }, [calendarOverrides, removeCalendarOverride, addLog]);
+
   const handleAddDoctorOff = useCallback((ds) => {
     setDayPanel(null);
     setModal({ mode: 'add', initStart: ds, initEnd: ds, initType: 'DoctorOff', hideTypePicker: true });
@@ -3051,6 +3273,11 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
   const handleAddDoctorOnCall = useCallback((ds) => {
     setDayPanel(null);
     setModal({ mode: 'add', initStart: ds, initEnd: ds, initType: 'DoctorOnCall', hideTypePicker: true });
+  }, []);
+
+  const handleAddTechOnCall = useCallback((ds) => {
+    setDayPanel(null);
+    setModal({ mode: 'add', initStart: ds, initEnd: ds, initType: 'TechOnCall', hideTypePicker: true });
   }, []);
 
   const handleAddRequest = useCallback((ds) => {
@@ -3125,7 +3352,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
             </>
           ) : (
             <span className="absence-month-label" style={{ paddingLeft: 4 }}>
-              {view === 'roster' ? 'Roster' : 'Absence History'}
+              {view === 'roster' ? 'Roster' : 'Absence Records'}
             </span>
           )}
           <div style={{ flex: 1 }} />
@@ -3153,16 +3380,28 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
               Roster
             </button>
           )}
-          {/* History toggle */}
+          {/* Absence records toggle */}
           <button
             className={`btn btn-pill topbar-mobile-hidden${view === 'history' ? ' active' : ''}`}
             style={{ fontSize: 11, minHeight: 26, padding: '2px 10px', gap: 4 }}
             onClick={() => { setView(v => v === 'history' ? 'calendar' : 'history'); setRosterPerson(null); }}
-            title={view === 'history' ? 'Back To Calendar' : 'View Absence History'}
+            title={view === 'history' ? 'Back To Calendar' : 'View all absence records'}
           >
-            <History size={13} />
-            {view === 'history' ? 'Calendar' : 'History'}
+            <ClipboardList size={13} />
+            {view === 'history' ? 'Calendar' : 'Records'}
           </button>
+          {/* Calendar change log — manager only */}
+          {isAdmin && (
+            <button
+              className={`btn btn-pill topbar-mobile-hidden${showCalendarLog ? ' active' : ''}`}
+              style={{ fontSize: 11, minHeight: 26, padding: '2px 10px', gap: 4 }}
+              onClick={() => setShowCalendarLog(v => !v)}
+              title="Calendar change log"
+            >
+              <History size={13} strokeWidth={1.5} />
+              Change Log
+            </button>
+          )}
           {isAdmin && view === 'calendar' && (
             <button
               className="btn btn-pill"
@@ -3218,6 +3457,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
                       showOncallPanel={showOncallPanel}
                       doctorOncall={doctorOncall}
                       onDoctorOncallBarClick={undefined}
+                      notesByDate={notesByDate}
                     />
                   ))}
                 </div>
@@ -3254,6 +3494,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
                       showOncallPanel={showOncallPanel}
                       doctorOncall={doctorOncall}
                       onDoctorOncallBarClick={isAdmin ? (entry, wkMon) => setDocOncallModal({ override: true, initStart: wkMon, initEnd: addOffsetDays(wkMon, 6) }) : undefined}
+                      notesByDate={notesByDate}
                     />
                   ))}
                 </div>
@@ -3290,6 +3531,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
                       showOncallPanel={showOncallPanel}
                       doctorOncall={doctorOncall}
                       onDoctorOncallBarClick={undefined}
+                      notesByDate={notesByDate}
                     />
                   ))}
                 </div>
@@ -3375,6 +3617,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
           personByKey={personByKey}
           holidayDetail={holidayDetailByDate.get(dayPanel.dateStr) ?? null}
           dayClosures={officeClosedByDate.get(dayPanel.dateStr) ?? []}
+          dayNotes={notesByDate.get(dayPanel.dateStr) ?? []}
           isAdmin={isAdmin}
           managerInitials={managerInitials}
           onClose={() => setDayPanel(null)}
@@ -3384,11 +3627,12 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
           }}
           onAddAbsence={(ds) => {
             setDayPanel(null);
-            setModal({ mode: 'add', initStart: ds, initEnd: ds, restrictedTypes: ['Callout', 'Sick', 'Approved', 'Request'], initType: 'Callout' });
+            setModal({ mode: 'add', initStart: ds, initEnd: ds, restrictedTypes: ['Callout', 'Tardy', 'Approved', 'Sick', 'Request'], initType: 'Callout' });
           }}
           onAddRequest={isAdmin ? handleAddRequest : undefined}
           onAddDoctorOff={isAdmin ? handleAddDoctorOff : undefined}
           onAddDoctorOnCall={isAdmin ? handleAddDoctorOnCall : undefined}
+          onAddTechOnCall={isAdmin ? handleAddTechOnCall : undefined}
           onAbsenceClick={isAdmin ? handleAbsenceClick : undefined}
           onToggleHolidayOpen={handleToggleHolidayOpen}
           onMoveHoliday={handleMoveHoliday}
@@ -3401,6 +3645,8 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
           onDeleteClosure={handleDeleteClosure}
           onAddResearch={handleAddResearch}
           researchTableReady={researchTableReady}
+          onAddNote={isAdmin ? handleAddNote : undefined}
+          onDeleteNote={isAdmin ? handleDeleteNote : undefined}
         />
       )}
 
@@ -3433,6 +3679,15 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
         />
       )}
 
+      {noteModal && isAdmin && (
+        <NoteModal
+          dateStr={noteModal.dateStr}
+          managerInitials={managerInitials}
+          onSave={handleSaveNote}
+          onClose={() => setNoteModal(null)}
+        />
+      )}
+
       {researchModal && (
         <ResearchModal
           mode={researchModal.mode}
@@ -3452,6 +3707,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
           initEnd={docOncallModal.initEnd}
           existingEntries={doctorOncall}
           onSave={handleSaveDoctorOncallEntry}
+          onDelete={handleDeleteDoctorOncallEntry}
           onClose={() => setDocOncallModal(null)}
         />
       )}
@@ -3475,11 +3731,15 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
             setModal({ mode: 'add', initStart: rangeChooser.start, initEnd: rangeChooser.end });
             setRangeChooser(null);
           }}
-          onClinicClosed={() => {
-            setClosureModal({ initStart: rangeChooser.start, initEnd: rangeChooser.end });
-            setRangeChooser(null);
-          }}
           onClose={() => setRangeChooser(null)}
+        />
+      )}
+
+      {/* Calendar change log drawer — manager only */}
+      {isAdmin && showCalendarLog && (
+        <ChangeLogDrawer
+          filterCategory="calendar"
+          onClose={() => setShowCalendarLog(false)}
         />
       )}
     </div>

@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import {
   Calendar, Sun, Moon, ChevronLeft, ChevronRight,
   History, Sparkles, Wand2, Loader2, X, CircleHelp, RotateCcw,
-  SendHorizonal, AlertCircle, Save, PhoneCall, Settings, RefreshCw,
+  SendHorizonal, AlertCircle, Save, PhoneCall, Settings, RefreshCw, FileDown,
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -11,7 +11,7 @@ import {
   getRenderedSlotEntries, SLOT_DISPLAY_LABELS, OBS_SLOT_TYPES,
   formatOpenerTimeDisplay, formatOpeningFDTimeDisplay,
   formatClosingOverlayDisplay, formatClosingFDOverlayDisplay,
-  formatScribeTimeDisplay, formatVariableSlotTime,
+  formatScribeTimeDisplay, formatVariableSlotTime, minutesToTime,
 } from '../data/seed.js';
 
 const EXPORT_VERSION = 'shiftcraft-v1';
@@ -31,7 +31,7 @@ function todayTargetWeek() {
 import { useTour } from './Tour.jsx';
 import ChangeLogDrawer from './ChangeLogDrawer.jsx';
 import ChatPanel from './ChatPanel.jsx';
-import AbsenceCalendar, { ABSENCE_TYPES } from './AbsenceCalendar.jsx';
+import AbsenceCalendar, { ABSENCE_TYPES, formatAccommodationLabel } from './AbsenceCalendar.jsx';
 import { getFederalHolidays } from '../utils/federalHolidays.js';
 import { buildClosureMap } from '../utils/holidayClosures.js';
 import { getOnCallPerson, getOnCallForWeek, addWeeks } from '../utils/oncall.js';
@@ -81,11 +81,11 @@ function generateSchedulePDF(data, weekLabel, weekMonday, postedBy, filename, ca
 
   const slotTimeStr = (clinic, slotType, slotVal) => {
     if (slotType === 'scribe')           return formatScribeTimeDisplay(slotVal) ?? '1st Patient – Close';
-    if (slotType === 'opener')           return formatOpenerTimeDisplay(clinic, slotVal);
+    if (slotType === 'opener' || slotType === 'opener2') return formatOpenerTimeDisplay(clinic, slotVal);
     if (slotType === 'openingFrontDesk') return formatOpeningFDTimeDisplay(slotVal, clinic);
-    if (slotType === 'closing')          return formatClosingOverlayDisplay(slotVal, clinic);
+    if (slotType === 'closing' || slotType === 'closing2') return formatClosingOverlayDisplay(slotVal, clinic);
     if (slotType === 'closingFrontDesk') return formatClosingFDOverlayDisplay(slotVal);
-    if (['frontDesk', 'middle', 'training'].includes(slotType))
+    if (['frontDesk', 'middle', 'training', 'training2'].includes(slotType))
       return formatVariableSlotTime(slotVal) ?? null;
     if (OBS_SLOT_TYPES.includes(slotType)) return 'Open – Close';
     return null;
@@ -107,9 +107,11 @@ function generateSchedulePDF(data, weekLabel, weekMonday, postedBy, filename, ca
         if (!pid) continue;
         const p = personById.get(pid);
         if (!p) continue;
-        const label = SLOT_DISPLAY_LABELS[slotType] ?? slotType;
+        // Use base label for #2 variants so they read "Opener" not "Opener #2"
+        const rawLabel = slotType === 'opener2' ? 'opener' : slotType === 'closing2' ? 'closing' : slotType === 'preop2' ? 'preop' : slotType;
+        const label = SLOT_DISPLAY_LABELS[rawLabel] ?? rawLabel;
         const time  = slotTimeStr(clinic, slotType, slotVal);
-        lines.push(time ? `${label}: ${p.name}\n  ${time}` : `${label}: ${p.name}`);
+        lines.push(time ? `${label}: ${p.name} · ${time}` : `${label}: ${p.name}`);
       }
 
       row.push(lines.length ? lines.join('\n') : '');
@@ -151,22 +153,25 @@ function generateSchedulePDF(data, weekLabel, weekMonday, postedBy, filename, ca
   const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'letter' });
   const pageW = doc.internal.pageSize.width;
   const pageH = doc.internal.pageSize.height;
+  const marginX = 18;
 
   // Title
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
-  doc.text(`Shiftcraft — Week of ${weekLabel}`, 36, 30);
+  doc.text(`Shiftcraft — Week of ${weekLabel}`, marginX, 24);
+  const tableStartY = 34;
 
   autoTable(doc, {
     head,
     body,
-    startY: 42,
-    margin: { left: 36, right: 36 },
+    startY: tableStartY,
+    margin: { left: marginX, right: marginX },
+    tableWidth: pageW - marginX * 2,
     styles: {
-      fontSize: 7,
-      cellPadding: { top: 3, right: 4, bottom: 3, left: 4 },
+      fontSize: 6.5,
+      cellPadding: { top: 2, right: 3, bottom: 2, left: 3 },
       lineColor: [190, 190, 190],
-      lineWidth: 0.3,
+      lineWidth: 0.25,
       valign: 'top',
       overflow: 'linebreak',
     },
@@ -175,13 +180,57 @@ function generateSchedulePDF(data, weekLabel, weekMonday, postedBy, filename, ca
       textColor: [30, 30, 30],
       fontStyle: 'bold',
       halign: 'center',
-      fontSize: 7.5,
+      fontSize: 7,
     },
     columnStyles: {
-      0: { fontStyle: 'bold', fillColor: [249, 250, 251], halign: 'center', cellWidth: 62 },
+      0: { fontStyle: 'bold', fillColor: [249, 250, 251], halign: 'center', cellWidth: 54 },
     },
     theme: 'grid',
   });
+
+  // If table overflowed to page 2, scale down and regenerate on a single page
+  const tableBottom = doc.lastAutoTable?.finalY ?? tableStartY;
+  if (tableBottom > pageH - 20) {
+    // Regenerate with smaller font to fit
+    const doc2 = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'letter' });
+    doc2.setFont('helvetica', 'bold');
+    doc2.setFontSize(12);
+    doc2.text(`Shiftcraft — Week of ${weekLabel}`, marginX, 24);
+    autoTable(doc2, {
+      head,
+      body,
+      startY: tableStartY,
+      margin: { left: marginX, right: marginX },
+      tableWidth: pageW - marginX * 2,
+      styles: {
+        fontSize: 5.5,
+        cellPadding: { top: 1.5, right: 2.5, bottom: 1.5, left: 2.5 },
+        lineColor: [190, 190, 190],
+        lineWidth: 0.2,
+        valign: 'top',
+        overflow: 'linebreak',
+      },
+      headStyles: {
+        fillColor: [243, 244, 246],
+        textColor: [30, 30, 30],
+        fontStyle: 'bold',
+        halign: 'center',
+        fontSize: 6,
+      },
+      columnStyles: {
+        0: { fontStyle: 'bold', fillColor: [249, 250, 251], halign: 'center', cellWidth: 48 },
+      },
+      theme: 'grid',
+    });
+    const genAt2 = new Date().toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+    doc2.setFont('helvetica', 'normal');
+    doc2.setFontSize(6);
+    doc2.setTextColor(120);
+    doc2.text(`Generated ${genAt2}`, marginX, pageH - 10);
+    doc2.text(`Posted by ${postedBy ?? '—'}`, pageW - marginX, pageH - 10, { align: 'right' });
+    doc2.save(filename);
+    return;
+  }
 
   // Footer
   const genAt = new Date().toLocaleString('en-US', {
@@ -190,8 +239,8 @@ function generateSchedulePDF(data, weekLabel, weekMonday, postedBy, filename, ca
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(6.5);
   doc.setTextColor(120);
-  doc.text(`Generated ${genAt}`, 36, pageH - 16);
-  doc.text(`Posted by ${postedBy ?? '—'}`, pageW - 36, pageH - 16, { align: 'right' });
+  doc.text(`Generated ${genAt}`, marginX, pageH - 10);
+  doc.text(`Posted by ${postedBy ?? '—'}`, pageW - marginX, pageH - 10, { align: 'right' });
 
   doc.save(filename);
 }
@@ -375,7 +424,7 @@ function ClearWeekModal({ weekLabel, onConfirm, onCancel }) {
 }
 
 // ─── Manager unlock modal (PIN + initials) ───────
-const ADMIN_PIN = '1616';
+const ADMIN_PIN = '5150';
 
 function ManagerModal({ onSuccess, onCancel }) {
   const [digits, setDigits] = useState(['', '', '', '']);
@@ -607,7 +656,7 @@ const hpColor  = (k) => _HP_TMAP.get(_HP_LR[k] ?? k)?.color ?? '#6b7280';
 const hpShort  = (k) => _HP_TMAP.get(_HP_LR[k] ?? k)?.short ?? k;
 
 function HoverPreview({ anchorRef, absences, currentWeek, people, calendarOverrides,
-  oncall, oncallOverrides, researchAssignments, onMouseEnter, onMouseLeave, onJumpAndDismiss }) {
+  oncall, oncallOverrides, researchAssignments, onMouseEnter, onMouseLeave, onJumpAndDismiss, isAdmin }) {
   if (!anchorRef?.current) return null;
   const rect = anchorRef.current.getBoundingClientRect();
 
@@ -654,9 +703,9 @@ function HoverPreview({ anchorRef, absences, currentWeek, people, calendarOverri
 
   const byName = new Map((people ?? []).map(p => [p.name.trim().toLowerCase(), p]));
 
-  // Dots: DoctorOff absences, research, and holidays only
+  // Dots: DoctorOff absences (+ Request if admin), research, and holidays
   for (const a of (absences ?? [])) {
-    if (a.type !== 'DoctorOff') continue;
+    if (a.type !== 'DoctorOff' && (a.type !== 'Request' || !isAdmin)) continue;
     if (a.end_date < gStart || a.start_date > gEnd) continue;
     const color = hpColor(a.type);
     const s = hpUTC(a.start_date > gStart ? a.start_date : gStart);
@@ -677,15 +726,17 @@ function HoverPreview({ anchorRef, absences, currentWeek, people, calendarOverri
   const isCurrentMonth = hY === Number(todayY) && hM === Number(todayMStr) - 1;
   const evtMinDate = isCurrentMonth ? todayStr : null;
 
-  // DoctorOff absences only
+  // DoctorOff absences (+ Request if admin)
   for (const a of (absences ?? [])) {
-    if (a.type !== 'DoctorOff') continue;
+    if (a.type !== 'DoctorOff' && (a.type !== 'Request' || !isAdmin)) continue;
     if (a.end_date < mStart || a.start_date > mEnd) continue;
     if (evtMinDate && a.end_date < evtMinDate) continue;
     const p = byName.get((a.person_name ?? '').trim().toLowerCase());
+    const accStr = a.type === 'Request' ? formatAccommodationLabel(a.note) : null;
+    const reqSuffix = a.type === 'Request' ? (accStr ? ` · ${accStr}` : ' · Off') : '';
     evts.push({ key: `a-${a.id}`, date: a.start_date < mStart ? mStart : a.start_date,
       startDate: a.start_date, endDate: a.end_date,
-      color: hpColor(a.type), name: p?.name ?? a.person_name ?? '—', detail: hpShort(a.type) });
+      color: hpColor(a.type), name: p?.name ?? a.person_name ?? '—', detail: `${hpShort(a.type)}${reqSuffix}` });
   }
   // Holidays only (no office closures)
   for (const [ds, e] of closureMap) {
@@ -798,7 +849,7 @@ const GEAR_SECTIONS = [
 export default function TopBar({ activeTab, setActiveTab, setupSection, setSetupSection, showAbsences, setShowAbsences }) {
   const {
     isAdmin, setIsAdmin, managerInitials, setManagerInitials, theme, setTheme,
-    weekLabel, currentWeek, navigateWeek, jumpToWeek, weekIsEmpty, copyFromTwoWeeksAgo, clearWeek,
+    weekLabel, weekMonday, currentWeek, navigateWeek, jumpToWeek, weekIsEmpty, copyFromTwoWeeksAgo, clearWeek,
     data, absences, calendarOverrides, addLog, applyBulkAssignments, restoreClinicSlots, lastSaved, saveStatus,
     historyScores, presentManagers, conflictToast, setConflictToast,
     isDirty, postedSnapshot, dirtyWeeks, postWeek, sessionScheduleChangedRef,
@@ -1230,7 +1281,7 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
             <div className="topbar-cluster topbar-cluster--tools topbar-mobile-hidden">
               <button
                 data-tour="log-button"
-                className="btn btn-icon"
+                className={`btn btn-icon topbar-mobile-hidden${showLog ? ' active' : ''}`}
                 onClick={() => setShowLog(s => !s)}
                 aria-label="Change log"
                 title="Change log"
@@ -1288,6 +1339,20 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
                       </button>
                     ))}
                     <div className="gear-submenu-divider" />
+                    <button
+                      className="gear-submenu-item"
+                      onClick={() => {
+                        setShowGearMenu(false);
+                        const monday = weekMonday ?? mondayOfWeek(currentWeek);
+                        const filename = `shiftcraft_week_${monday.toISOString().slice(0, 10)}.pdf`;
+                        generateSchedulePDF(data, weekLabel, monday, managerInitials, filename, calendarOverrides ?? []);
+                      }}
+                    >
+                      <span className="gear-submenu-item-icon">
+                        <FileDown size={14} strokeWidth={1.75} />
+                      </span>
+                      Download PDF
+                    </button>
                     {isAdmin && (
                       <button
                         className="gear-submenu-item"
@@ -1593,6 +1658,7 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
           oncall={oncall}
           oncallOverrides={oncallOverrides ?? []}
           researchAssignments={researchAssignments ?? []}
+          isAdmin={isAdmin}
           onMouseEnter={() => clearTimeout(hoverTimerRef.current)}
           onMouseLeave={() => {
             clearTimeout(hoverTimerRef.current);
