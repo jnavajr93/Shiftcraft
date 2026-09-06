@@ -3144,7 +3144,8 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
         const datesChanged = (old?.start_date !== newPayload?.start_date || old?.end_date !== newPayload?.end_date)
           ? `${formatRange(old?.start_date, old?.end_date)} → ${formatRange(newPayload?.start_date, newPayload?.end_date)}`
           : formatRange(newPayload?.start_date, newPayload?.end_date);
-        const noteStr = newPayload?.note ? ` · "${newPayload.note}"` : '';
+        const rawNote = newPayload?.note ?? '';
+        const noteStr = rawNote ? ` · "${formatAccommodationLabel(rawNote) ?? rawNote}"` : '';
         addLog({
           action: `Updated absence for ${name}: ${typeChanged}, ${datesChanged}${noteStr}`,
           personName: name, day: '', detail: '',
@@ -3156,7 +3157,8 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
       if (!result.error) {
         const payload = args[0];
         const name = payload?.person_name ?? '?';
-        const noteStr = payload?.note ? ` · "${payload.note}"` : '';
+        const rawNote = payload?.note ?? '';
+        const noteStr = rawNote ? ` · "${formatAccommodationLabel(rawNote) ?? rawNote}"` : '';
         addLog({
           action: `Added ${labelOf(payload?.type)} for ${name}: ${formatRange(payload?.start_date, payload?.end_date)}${noteStr}`,
           personName: name, day: '', detail: '',
@@ -3176,7 +3178,8 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
     const result  = await removeAbsence(id);
     if (!result.error) {
       const name = absence?.person_name ?? '?';
-      const noteStr = absence?.note ? ` · "${absence.note}"` : '';
+      const rawNote = absence?.note ?? '';
+      const noteStr = rawNote ? ` · "${formatAccommodationLabel(rawNote) ?? rawNote}"` : '';
       addLog({
         action: `Removed ${labelOf(absence?.type)} for ${name}: ${formatRange(absence?.start_date, absence?.end_date)}${noteStr}`,
         personName: name, day: '', detail: '',
@@ -3299,12 +3302,20 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
     if (payloadOrUndefined !== undefined) {
       // edit: (id, payload)
       const result = await editResearchAssignment(idOrPayload, payloadOrUndefined);
-      if (!result?.error) addLog({ action: 'Research assignment updated', personName: payloadOrUndefined.person_name ?? '', day: payloadOrUndefined.date ?? '', detail: payloadOrUndefined.note ?? '' });
+      if (!result?.error) {
+        const p = payloadOrUndefined;
+        const noteStr = p.note ? ` — "${p.note}"` : '';
+        addLog({ action: `Research updated: ${p.person_name ?? '?'} on ${formatDateDisplay(p.date)}${noteStr}`, personName: p.person_name ?? '', day: p.date ?? '', detail: p.note ?? '' });
+      }
       return result;
     } else {
       // add: (payload)
       const result = await addResearchAssignment(idOrPayload);
-      if (!result?.error) addLog({ action: 'Research assignment added', personName: idOrPayload.person_name ?? '', day: idOrPayload.date ?? '', detail: idOrPayload.note ?? '' });
+      if (!result?.error) {
+        const p = idOrPayload;
+        const noteStr = p.note ? ` — "${p.note}"` : '';
+        addLog({ action: `Research assigned: ${p.person_name ?? '?'} on ${formatDateDisplay(p.date)}${noteStr}`, personName: p.person_name ?? '', day: p.date ?? '', detail: p.note ?? '' });
+      }
       return result;
     }
   }, [addResearchAssignment, editResearchAssignment, addLog]);
@@ -3312,7 +3323,10 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
   const handleResearchDelete = useCallback(async (id) => {
     const ra = (researchAssignments ?? []).find(r => r.id === id);
     const result = await removeResearchAssignment(id);
-    if (!result?.error) addLog({ action: 'Research assignment removed', personName: ra?.person_name ?? '', day: ra?.date ?? '', detail: ra?.note ?? '' });
+    if (!result?.error) {
+      const noteStr = ra?.note ? ` — "${ra.note}"` : '';
+      addLog({ action: `Research removed: ${ra?.person_name ?? '?'} on ${formatDateDisplay(ra?.date)}${noteStr}`, personName: ra?.person_name ?? '', day: ra?.date ?? '', detail: ra?.note ?? '' });
+    }
     return result;
   }, [researchAssignments, removeResearchAssignment, addLog]);
 
