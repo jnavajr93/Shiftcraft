@@ -3641,7 +3641,7 @@ export default function AbsenceCalendar({ onClose, currentWeek, onJumpToWeek }) 
           }}
           onAddAbsence={(ds) => {
             setDayPanel(null);
-            setModal({ mode: 'add', initStart: ds, initEnd: ds, restrictedTypes: ['Callout', 'Tardy', 'Approved', 'Sick', 'Request'], initType: 'Callout' });
+            setModal({ mode: 'add', initStart: ds, initEnd: ds, restrictedTypes: ['Callout', 'Tardy', 'Approved', 'Sick', 'Request', 'DoctorOff'], initType: 'Callout' });
           }}
           onAddRequest={isAdmin ? handleAddRequest : undefined}
           onAddDoctorOff={isAdmin ? handleAddDoctorOff : undefined}

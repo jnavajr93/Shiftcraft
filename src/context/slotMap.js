@@ -81,7 +81,12 @@ export function applySlotMap(clinics, tasks, map) {
     const base = override ? { ...c, ...override } : c;
 
     if (base.location === 'OBS') {
-      const merged = { ...blankObsSlots(), ...(map[c.id] ?? {}) };
+      // If the slot map has no entry for this clinic, fall back to the clinic's current in-memory
+      // slots instead of blanking — this prevents a Realtime broadcast from wiping a slot
+      // assignment that was just written locally but hasn't made it into the map snapshot yet.
+      const mapEntry = map[c.id];
+      const fallback = mapEntry == null ? (c.slots ?? {}) : {};
+      const merged = { ...blankObsSlots(), ...fallback, ...(mapEntry ?? {}) };
       const invalidKeys = Object.keys(merged).filter(k => !OBS_SLOT_TYPES.includes(k));
       if (invalidKeys.length > 0) {
         console.warn(`[Shiftcraft applySlotMap] OBS clinic ${c.id}: stripping invalid slot keys:`, invalidKeys);
@@ -89,7 +94,12 @@ export function applySlotMap(clinics, tasks, map) {
       }
       return { ...base, slots: merged };
     }
-    const merged = { ...blankStandardSlots(), ...(map[c.id] ?? {}) };
+    // Same fallback for standard clinics: if map has no entry, preserve current in-memory slots
+    // instead of resetting to blank. Prevents a concurrent SCHEDULE_KEY broadcast from wiping
+    // slot assignments that are mid-save (written locally, not yet in the DB snapshot).
+    const mapEntry = map[c.id];
+    const fallback = mapEntry == null ? (c.slots ?? {}) : {};
+    const merged = { ...blankStandardSlots(), ...fallback, ...(mapEntry ?? {}) };
     const activeFD = new Set(getActiveFDSlots(base));
     const ALL_FD = ['openingFrontDesk', 'closingFrontDesk', 'frontDesk'];
     // Rescue migration: if a person is in an inactive FD slot AND all active FD slots are
