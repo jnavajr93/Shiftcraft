@@ -656,6 +656,22 @@ function OverlayInner({ person, onClose, onOpenOnCallRotation }) {
   const isTriage   = person.staffType === 'triage';
   const hasClinic  = clinicPersonIds.length > 0;
 
+  // DEBUG: log overlay resolution for diagnosing "Off" on Tuesday
+  if (process.env.NODE_ENV !== 'production' || true) {
+    const tueClinics = getBoardClinics(data.clinics).filter(c => c.day === 'Tue' && c.open);
+    console.log(`[Overlay ${person.name}] allRecords:`, allRecords.map(r => `${r.id.slice(0,8)} staffType=${r.staffType}`));
+    console.log(`[Overlay ${person.name}] clinicPersonIds:`, clinicPersonIds.map(id => id.slice(0,8)));
+    console.log(`[Overlay ${person.name}] isCrossBoard=${hasClinic && (allRecords.some(r=>r.staffType==='triage') || false)}, hasClinic=${hasClinic}`);
+    console.log(`[Overlay ${person.name}] Tue open clinics in boardClinics:`, tueClinics.map(c => `${c.provider} ${c.location} id=${c.id.slice(0,8)}`));
+    tueClinics.forEach(c => {
+      const entries = getRenderedSlotEntries(c);
+      entries.forEach(([slotType, slotVal]) => {
+        const pid = getSlotPersonId(slotVal);
+        if (pid) console.log(`[Overlay ${person.name}] Tue slot ${c.provider} ${c.location} ${slotType}: pid=${pid?.slice?.(0,8)} inPidSet=${clinicPersonIds.includes(pid)}`);
+      });
+    });
+  }
+
   // Detect admin/surgery scheduling assignment by staffType or by scanning schedule data.
   const isAdministrative = person.staffType === 'administrative' || adminRecord != null || Object.keys(TRIAGE_DAY_MAP).some(longDay => {
     const dayData = triageData?._adminSchedule?.[longDay] ?? {};
