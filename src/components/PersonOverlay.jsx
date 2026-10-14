@@ -641,8 +641,8 @@ function OverlayInner({ person, onClose, onOpenOnCallRotation }) {
   const { data, isAdmin, boardClinics: ctxBoardClinics, managerInitials, deletePerson, addLog, currentWeek, effectiveAdditionalTasks, oncall, oncallOverrides, triageData } = useApp();
   const [confirming, setConfirming] = useState(false);
   // Use the context's boardClinics uniformly — admins and staff are treated the same.
-  // Context returns live data for admins (never null) and the posted snapshot (or null
-  // if unposted) for staff, so the posted-state gate applies to everyone via one check.
+  // null means the schedule hasn't been posted (or data hasn't loaded yet); show the
+  // "not yet posted" placeholder regardless of role.
   const boardClinics = ctxBoardClinics != null ? getBoardClinics(ctxBoardClinics) : null;
   const scheduleNotPosted = boardClinics === null;
 
