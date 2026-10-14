@@ -640,12 +640,11 @@ function calcCrossBoardHours(clinicPersonIds, triageRecord, adminRecord, triageD
 function OverlayInner({ person, onClose, onOpenOnCallRotation }) {
   const { data, isAdmin, boardClinics: ctxBoardClinics, managerInitials, deletePerson, addLog, currentWeek, effectiveAdditionalTasks, oncall, oncallOverrides, triageData } = useApp();
   const [confirming, setConfirming] = useState(false);
-  // Use the context's boardClinics so the posted-state gate is respected.
-  // Admin always gets live data; staff get the posted snapshot (or null if unposted).
-  const boardClinics = isAdmin
-    ? getBoardClinics(data.clinics)
-    : (ctxBoardClinics != null ? getBoardClinics(ctxBoardClinics) : null);
-  const scheduleNotPosted = !isAdmin && boardClinics === null;
+  // Use the context's boardClinics uniformly — admins and staff are treated the same.
+  // Context returns live data for admins (never null) and the posted snapshot (or null
+  // if unposted) for staff, so the posted-state gate applies to everyone via one check.
+  const boardClinics = ctxBoardClinics != null ? getBoardClinics(ctxBoardClinics) : null;
+  const scheduleNotPosted = boardClinics === null;
 
   // Collect ALL records for this person by name match (covers tech + admin + triage).
   const nameKey = person.name.trim().toLowerCase();
