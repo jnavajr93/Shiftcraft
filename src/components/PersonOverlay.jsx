@@ -204,7 +204,7 @@ function CombinedWeekRows({ triagePerson, clinicPersonIds, triageData, clinics, 
               const pid = getSlotPersonId(slotVal);
               if (!pidSet.has(pid)) return;
               let time;
-              if (slotType === 'scribe') {
+              if (slotType === 'scribe' || slotType === 'scribe2') {
                 time = formatScribeTimeDisplay(slotVal) ?? '1st Patient – Close';
               } else if (slotType === 'opener' || slotType === 'opener2') {
                 time = formatOpenerTimeDisplay(c, slotVal);
@@ -224,7 +224,7 @@ function CombinedWeekRows({ triagePerson, clinicPersonIds, triageData, clinics, 
                 time = '';
               }
               assignments.push({
-                label: getSlotLabel(slotType === 'opener2' ? 'opener' : slotType === 'closing2' ? 'closing' : slotType, c.location),
+                label: getSlotLabel(slotType === 'opener2' ? 'opener' : slotType === 'closing2' ? 'closing' : slotType === 'scribe2' ? 'scribe' : slotType === 'training2' ? 'training' : slotType, c.location) + (c.provider ? ` · ${c.provider}` : ''),
                 time,
                 sortKey: slotEffectiveRange(slotType, c).start,
               });
@@ -341,7 +341,7 @@ function FullWeekRows({ clinicPersonIds, triageRecord, adminRecord, triageData, 
               const pid = getSlotPersonId(slotVal);
               if (!pidSet.has(pid)) return;
               let time;
-              if (slotType === 'scribe') {
+              if (slotType === 'scribe' || slotType === 'scribe2') {
                 time = formatScribeTimeDisplay(slotVal) ?? '1st Patient – Close';
               } else if (slotType === 'opener' || slotType === 'opener2') {
                 time = formatOpenerTimeDisplay(c, slotVal);
@@ -361,7 +361,7 @@ function FullWeekRows({ clinicPersonIds, triageRecord, adminRecord, triageData, 
                 time = '';
               }
               assignments.push({
-                label: getSlotLabel(slotType === 'opener2' ? 'opener' : slotType === 'closing2' ? 'closing' : slotType, c.location),
+                label: getSlotLabel(slotType === 'opener2' ? 'opener' : slotType === 'closing2' ? 'closing' : slotType === 'scribe2' ? 'scribe' : slotType === 'training2' ? 'training' : slotType, c.location) + (c.provider ? ` · ${c.provider}` : ''),
                 time,
                 sortKey: slotEffectiveRange(slotType, c).start,
               });
@@ -501,7 +501,7 @@ export function WeekRows({ personIds, clinics, additionalTasks, monday }) {
                 }
                 const sortKey = slotEffectiveRange(slotType, c).start;
                 assignments.push({
-                  label: getSlotLabel(slotType === 'opener2' ? 'opener' : slotType === 'closing2' ? 'closing' : slotType, c.location),
+                  label: getSlotLabel(slotType === 'opener2' ? 'opener' : slotType === 'closing2' ? 'closing' : slotType === 'scribe2' ? 'scribe' : slotType === 'training2' ? 'training' : slotType, c.location) + (c.provider ? ` · ${c.provider}` : ''),
                   time,
                   sortKey,
                 });
@@ -638,9 +638,14 @@ function calcCrossBoardHours(clinicPersonIds, triageRecord, adminRecord, triageD
 }
 
 function OverlayInner({ person, onClose, onOpenOnCallRotation }) {
-  const { data, isAdmin, managerInitials, deletePerson, addLog, currentWeek, effectiveAdditionalTasks, oncall, oncallOverrides, triageData } = useApp();
+  const { data, isAdmin, boardClinics: ctxBoardClinics, managerInitials, deletePerson, addLog, currentWeek, effectiveAdditionalTasks, oncall, oncallOverrides, triageData } = useApp();
   const [confirming, setConfirming] = useState(false);
-  const boardClinics = getBoardClinics(data.clinics);
+  // Use the context's boardClinics so the posted-state gate is respected.
+  // Admin always gets live data; staff get the posted snapshot (or null if unposted).
+  const boardClinics = isAdmin
+    ? getBoardClinics(data.clinics)
+    : (ctxBoardClinics != null ? getBoardClinics(ctxBoardClinics) : null);
+  const scheduleNotPosted = !isAdmin && boardClinics === null;
 
   // Collect ALL records for this person by name match (covers tech + admin + triage).
   const nameKey = person.name.trim().toLowerCase();
@@ -655,22 +660,6 @@ function OverlayInner({ person, onClose, onOpenOnCallRotation }) {
 
   const isTriage   = person.staffType === 'triage';
   const hasClinic  = clinicPersonIds.length > 0;
-
-  // DEBUG: log overlay resolution for diagnosing "Off" on Tuesday
-  if (process.env.NODE_ENV !== 'production' || true) {
-    const tueClinics = getBoardClinics(data.clinics).filter(c => c.day === 'Tue' && c.open);
-    console.log(`[Overlay ${person.name}] allRecords:`, allRecords.map(r => `${r.id.slice(0,8)} staffType=${r.staffType}`));
-    console.log(`[Overlay ${person.name}] clinicPersonIds:`, clinicPersonIds.map(id => id.slice(0,8)));
-    console.log(`[Overlay ${person.name}] isCrossBoard=${hasClinic && (allRecords.some(r=>r.staffType==='triage') || false)}, hasClinic=${hasClinic}`);
-    console.log(`[Overlay ${person.name}] Tue open clinics in boardClinics:`, tueClinics.map(c => `${c.provider} ${c.location} id=${c.id.slice(0,8)}`));
-    tueClinics.forEach(c => {
-      const entries = getRenderedSlotEntries(c);
-      entries.forEach(([slotType, slotVal]) => {
-        const pid = getSlotPersonId(slotVal);
-        if (pid) console.log(`[Overlay ${person.name}] Tue slot ${c.provider} ${c.location} ${slotType}: pid=${pid?.slice?.(0,8)} inPidSet=${clinicPersonIds.includes(pid)}`);
-      });
-    });
-  }
 
   // Detect admin/surgery scheduling assignment by staffType or by scanning schedule data.
   const isAdministrative = person.staffType === 'administrative' || adminRecord != null || Object.keys(TRIAGE_DAY_MAP).some(longDay => {
@@ -694,12 +683,15 @@ function OverlayInner({ person, onClose, onOpenOnCallRotation }) {
 
   // Hours: cross-board people get per-day union of ranges to avoid double-counting overlapping shifts.
   // All other people sum their sources independently (no overlap possible).
+  // boardClinics is null for unposted staff weeks — fall back to [] so hour functions don't crash
+  // (hours only renders for admins, who always have non-null boardClinics).
+  const effectiveBoardClinics = boardClinics ?? [];
   const hours = isCrossBoard
-    ? calcCrossBoardHours(clinicPersonIds, triageRecord, adminPersonForHours, triageData, boardClinics, effectiveAdditionalTasks)
+    ? calcCrossBoardHours(clinicPersonIds, triageRecord, adminPersonForHours, triageData, effectiveBoardClinics, effectiveAdditionalTasks)
     : Math.round((
         (triageRecord ? calcTriageWeeklyHours(triageRecord, triageData) : 0)
         + (adminPersonForHours ? calcAdminWeeklyHours(adminPersonForHours, triageData) : 0)
-        + clinicPersonIds.reduce((sum, id) => sum + calcPersonWeeklyHours(id, boardClinics, effectiveAdditionalTasks), 0)
+        + clinicPersonIds.reduce((sum, id) => sum + calcPersonWeeklyHours(id, effectiveBoardClinics, effectiveAdditionalTasks), 0)
       ) * 100) / 100;
 
   // On-call block — staff view only
@@ -741,7 +733,15 @@ function OverlayInner({ person, onClose, onOpenOnCallRotation }) {
             </span>
           </button>
         )}
-        {isCrossBoard ? (
+        {scheduleNotPosted ? (
+          <div style={{
+            display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+            gap: 8, padding: '32px 16px', color: 'var(--text-muted)', fontSize: 14,
+          }}>
+            <span style={{ fontSize: 20, opacity: 0.4 }}>📋</span>
+            <span>Schedule Not Yet Posted For This Week.</span>
+          </div>
+        ) : isCrossBoard ? (
           // Person works across BOTH boards — show a single unified view of all sources
           // (clinic slots + triage roles + admin schedule) merged by day. This is identical
           // regardless of which tab the overlay was opened from.
