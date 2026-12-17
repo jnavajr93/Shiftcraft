@@ -130,12 +130,26 @@ function ClosingTimeEditor({ slotVal, clinicId, clinic, slotType = 'closing', on
 }
 
 function SlotRow({ clinic, slotType, onPersonClick, matchedPersonIds, hasSearch, conflictSet, clinicOpen }) {
-  const { data, isAdmin, assignSlot, absences, weekMonday } = useApp();
+  const { data, isAdmin, assignSlot, absences, weekMonday, focusedSlots, trackSlotFocus, untrackSlotFocus } = useApp();
   const slotVal = clinic.slots[slotType];
   const personId = getSlotPersonId(slotVal);
   const person = personId ? data.people.find(p => p.id === personId) : null;
   const [showPopover, setShowPopover] = useState(false);
   const [editingTime, setEditingTime] = useState(false);
+
+  // Broadcast to other managers via Presence on hover (not just popover open).
+  // onMouseEnter the row → track this slot. Popover close → untrack.
+  // The clinic card's onMouseLeave clears when the manager leaves the card entirely.
+  const handleSlotMouseEnter = () => { if (isAdmin) trackSlotFocus(clinic.id, slotType); };
+  useEffect(() => {
+    if (!isAdmin) return;
+    if (!showPopover) untrackSlotFocus();
+  }, [showPopover, isAdmin]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Which other managers are hovering/editing this exact slot right now?
+  const slotEditors = Object.entries(focusedSlots ?? {})
+    .filter(([, s]) => s.clinicId === clinic.id && s.slotType === slotType)
+    .map(([initials]) => initials);
 
   const droppableId = `slot:${clinic.id}:${slotType}`;
   const { setNodeRef: setDropRef, isOver } = useDroppable({ id: droppableId });
@@ -143,7 +157,7 @@ function SlotRow({ clinic, slotType, onPersonClick, matchedPersonIds, hasSearch,
   const setRef = useCallback((el) => { setDropRef(el); triggerRef.current = el; }, [setDropRef]);
 
   const isVariable = slotType === 'middle' || slotType === 'training' || slotType === 'training2';
-  const isScribe = slotType === 'scribe';
+  const isScribe = slotType === 'scribe' || slotType === 'scribe2';
   const isOpener = slotType === 'opener' || slotType === 'opener2';
   const isClosing = slotType === 'closing' || slotType === 'closing2';
   const isOpeningFrontDesk = slotType === 'openingFrontDesk';
@@ -155,8 +169,8 @@ function SlotRow({ clinic, slotType, onPersonClick, matchedPersonIds, hasSearch,
     typeof e === 'object' && e.provider === clinic.provider && e.slot === slotType
   );
   // FD slots have no matching role — suppress the warning
-  // opener2/closing2 share the same role as opener/closing
-  const roleKey = slotType === 'opener2' ? 'opener' : slotType === 'closing2' ? 'closing' : slotType;
+  // opener2/closing2/scribe2/training2 share the same role as their base slot
+  const roleKey = slotType === 'opener2' ? 'opener' : slotType === 'closing2' ? 'closing' : slotType === 'scribe2' ? 'scribe' : slotType === 'training2' ? 'training' : slotType;
   const hasRoleWarning = person && !isMustPairForThisSlot && !isFDSlot && !person.roles.map(r => r.toLowerCase()).includes(roleKey);
   const showWarning = isAdmin && hasRoleWarning;
   const hasConflict = person && conflictSet && conflictSet.has(`${person.id}:${clinic.day}`);
@@ -216,8 +230,10 @@ function SlotRow({ clinic, slotType, onPersonClick, matchedPersonIds, hasSearch,
           'slot-row',
           isOver && interactive ? 'drop-target' : '',
           showWarning ? 'warning-slot' : '',
+          slotEditors.length > 0 ? 'slot-row--peer-active' : '',
         ].filter(Boolean).join(' ')}
         onClick={handleRowClick}
+        onMouseEnter={handleSlotMouseEnter}
         style={{ cursor: interactive ? 'pointer' : 'default' }}
       >
         <div className="slot-label-col">
@@ -259,6 +275,11 @@ function SlotRow({ clinic, slotType, onPersonClick, matchedPersonIds, hasSearch,
               <AlertTriangle size={13} />
             </span>
           )}
+          {slotEditors.map(initials => (
+            <span key={initials} className="slot-focus-badge" title={`${initials} is editing this slot`}>
+              {initials}
+            </span>
+          ))}
         </div>
         {showPopover && interactive && (
           <SlotPopover
@@ -686,7 +707,14 @@ function StandingTaskRow({ clinic, taskDef }) {
 }
 
 export default function ClinicCard({ clinic, onPersonClick, onEditClinic, matchedPersonIds, hasSearch, isToday, isDoctorOff, holidayName }) {
-  const { data, isAdmin, updateClinic } = useApp();
+  const { data, isAdmin, updateClinic, focusedSlots, untrackSlotFocus } = useApp();
+
+  // Managers currently anywhere inside this clinic card
+  const cardPeers = [...new Set(
+    Object.entries(focusedSlots ?? {})
+      .filter(([, s]) => s.clinicId === clinic.id)
+      .map(([initials]) => initials)
+  )];
   const showMiddleHint = isAdmin && clinic.open && (clinic.patientCount ?? 0) >= 68 && !getSlotPersonId(clinic.slots.middle);
   const conflictSet = isAdmin ? getConflictPersonDays(data.clinics, data.people) : null;
   const standingTasks = useMemo(() =>
@@ -729,10 +757,20 @@ export default function ClinicCard({ clinic, onPersonClick, onEditClinic, matche
   if (!clinic.open && !isAdmin) return null;
 
   return (
-    <div data-tour="clinic-card" data-clinic-id={clinic.id} className={`clinic-card${!clinic.open ? ' closed' : ''}${isToday ? ' col-today-cell' : ''}`}>
+    <div
+      data-tour="clinic-card"
+      data-clinic-id={clinic.id}
+      className={`clinic-card${!clinic.open ? ' closed' : ''}${isToday ? ' col-today-cell' : ''}`}
+      onMouseLeave={() => { if (isAdmin) untrackSlotFocus(); }}
+    >
       <div className="clinic-card-header">
         <div className="clinic-card-header-row">
           <div className="clinic-card-title">{clinic.provider}</div>
+          {cardPeers.length > 0 && (
+            <div className="clinic-card-peers">
+              {cardPeers.map(i => <span key={i} className="clinic-peer-badge">{i}</span>)}
+            </div>
+          )}
           {isAdmin && (
             <div className="clinic-card-header-controls">
               <button
@@ -806,7 +844,7 @@ export default function ClinicCard({ clinic, onPersonClick, onEditClinic, matche
                 const isScottsdaleFri = clinic.location === 'Scottsdale' && clinic.day === 'Fri';
                 const clinicSlotTypes = [
                   ...fdSlots,
-                  'scribe',
+                  'scribe', ...(isScottsdaleFri ? ['scribe2'] : []),
                   'opener', ...(isScottsdaleFri ? ['opener2'] : []),
                   'middle', 'training', 'training2',
                   'closing', ...(isScottsdaleFri ? ['closing2'] : []),

@@ -4,6 +4,7 @@ import {
   blankObsSlots, blankStandardSlots,
   extractSlotMap, applySlotMap, blankSlotMap,
   hasAnyAssignment, stripClinicConfig, sortedJSON, toDefinitionData,
+  mergeForConflictRetry,
 } from './slotMap.js';
 import { supabase } from '../supabase.js';
 import {
@@ -711,6 +712,8 @@ export function AppProvider({ children }) {
   const sessionScheduleChangedRef = useRef(false);
   // Presence: other managers currently viewing this week.
   const [presentManagers, setPresentManagers] = useState([]);
+  // { [initials]: { clinicId, slotType } } — which slot each other manager has open right now
+  const [focusedSlots, setFocusedSlots] = useState({});
   // Conflict toast: shown when a save is rejected due to a version mismatch.
   const [conflictToast, setConflictToast] = useState(null);
   const conflictToastTimerRef = useRef(null);
@@ -762,21 +765,34 @@ export function AppProvider({ children }) {
     if (result.conflict) {
       // Version mismatch: another save beat us.  This can happen within a single session
       // when two mutations fire back-to-back (e.g. updateClinic then assignSlot) and both
-      // read the same stale weekVersionRef before either write completes.
+      // read the same stale weekVersionRef before either write completes, OR when two
+      // managers save concurrently.
       //
-      // Strategy: load the latest version from DB, then retry once with our local map.
-      // • If the retry succeeds → same-session race resolved; no state overwrite needed.
-      // • If the retry also conflicts → genuine multi-manager conflict; sync to DB state
-      //   and show the conflict toast so the user knows.
+      // Strategy: load the latest version from DB, merge with our local map, then retry.
+      //   mergeForConflictRetry keeps DB assignments where local is null (stale/never received)
+      //   so the retry cannot silently wipe another manager's slot assignments.
+      // • If the retry succeeds → merged state written; sync local to merged.
+      // • If the retry also conflicts → extreme concurrency; sync to DB state and toast.
       const latest = await loadWeekSlotMapDB(weekStr);
       if (latest.status === 'ok') {
         weekVersionRef.current[weekStr] = latest.version ?? null;
 
-        // Retry: save our local map at the freshly loaded version.
-        const retryResult = await saveWeekSlotMapDB(weekStr, map, weekVersionRef.current[weekStr] ?? null);
+        // Merge: preserve DB assignments where our local state is stale (null for a slot
+        // that another manager filled).  Our explicit assignments (non-null) win over DB.
+        const mergedMap = mergeForConflictRetry(latest.data, map);
+
+        const retryResult = await saveWeekSlotMapDB(weekStr, mergedMap, weekVersionRef.current[weekStr] ?? null);
         if (!retryResult.error && !retryResult.conflict) {
-          // Retry succeeded — same-session race resolved, local state is already correct.
           weekVersionRef.current[weekStr] = retryResult.newVersion ?? null;
+          // Sync local state to the merged version.  Without this, local state stays
+          // stale (missing DB assignments), and echo suppression prevents the Realtime
+          // broadcast from correcting it (our version == broadcast version → skipped).
+          scheduleFromRemoteRef.current = true; // suppress spurious global-definition save
+          setGlobalData(g => {
+            if (!g) return g;
+            const applied = applySlotMap(g.clinics, g.additionalTasks, mergedMap);
+            return { ...g, ...applied };
+          });
           setLastSaved(Date.now());
           setSaveStatus('saved');
           clearTimeout(saveStatusTimerRef.current);
@@ -784,8 +800,8 @@ export function AppProvider({ children }) {
           return 'ok';
         }
 
-        // Retry also conflicted — genuine concurrent edit from another manager.
-        // Sync local state to the DB version so the board shows current truth.
+        // Retry also conflicted — extreme concurrency; sync to DB state.
+        scheduleFromRemoteRef.current = true;
         setGlobalData(g => {
           if (!g) return g;
           const applied = applySlotMap(g.clinics, g.additionalTasks, latest.data);
@@ -951,6 +967,10 @@ export function AppProvider({ children }) {
       {
         const clinicById = new Map(data.clinics.map(c => [c.id, c]));
         const personById = new Map((data.people ?? []).map(p => [p.id, p]));
+        // Per-week clinic config: may override provider (and open/times) for the week.
+        // Must apply these overrides before calling getActiveFDSlots so the stale-slot
+        // check uses the same provider that the board and applySlotMap use.
+        const weekClinicConfig = weekMap.__clinicConfig ?? {};
         const ALL_FD = new Set(['openingFrontDesk', 'closingFrontDesk', 'frontDesk']);
         let weekMapDirty = false;
         const cleanedWeekMap = { ...weekMap };
@@ -959,8 +979,11 @@ export function AppProvider({ children }) {
           if (clinicId.startsWith('task:')) continue;
           if (clinicId === '__clinicConfig') continue; // skip per-week clinic config metadata
           if (!slots || typeof slots !== 'object') continue;
-          const clinic = clinicById.get(clinicId);
-          if (!clinic) continue;
+          const rawClinic = clinicById.get(clinicId);
+          if (!rawClinic) continue;
+          // Apply __clinicConfig overrides so the provider/location match what the board sees.
+          const configOverride = weekClinicConfig[clinicId] ?? {};
+          const clinic = Object.keys(configOverride).length > 0 ? { ...rawClinic, ...configOverride } : rawClinic;
 
           const isObs = clinic.location?.toLowerCase() === 'obs';
           const activeFD = isObs ? null : new Set(getActiveFDSlots(clinic));
@@ -998,7 +1021,8 @@ export function AppProvider({ children }) {
 
         if (weekMapDirty) {
           weekMap = cleanedWeekMap;
-          saveWeekSlotMapDB(nowWeek, weekMap);
+          const cleanResult = await saveWeekSlotMapDB(nowWeek, weekMap, weekVersionRef.current[nowWeek] ?? null);
+          if (!cleanResult.conflict && cleanResult.newVersion != null) weekVersionRef.current[nowWeek] = cleanResult.newVersion;
           console.log(`[Shiftcraft init] Cleaned ${staleRemovals.length} stale slot assignment(s) and saved to Supabase`);
         }
       }
@@ -1306,11 +1330,14 @@ export function AppProvider({ children }) {
       .on('presence', { event: 'sync' }, () => {
         const state = channel.presenceState();
         const mine = managerInitialsRef.current;
-        const others = Object.values(state)
-          .flat()
-          .map(p => p.initials)
-          .filter(i => i && i !== mine);
-        setPresentManagers([...new Set(others)]);
+        const others = Object.values(state).flat().filter(p => p.initials && p.initials !== mine);
+        setPresentManagers([...new Set(others.map(p => p.initials))]);
+        // Build focused-slot map: { [initials]: { clinicId, slotType } }
+        const slots = {};
+        for (const p of others) {
+          if (p.focusSlot) slots[p.initials] = p.focusSlot;
+        }
+        setFocusedSlots(slots);
       })
       .on('presence', { event: 'join' }, ({ newPresences }) => {
         const mine = managerInitialsRef.current;
@@ -1325,6 +1352,11 @@ export function AppProvider({ children }) {
       .on('presence', { event: 'leave' }, ({ leftPresences }) => {
         const leaving = new Set(leftPresences.map(p => p.initials));
         setPresentManagers(prev => prev.filter(i => !leaving.has(i)));
+        setFocusedSlots(prev => {
+          const next = { ...prev };
+          for (const p of leftPresences) { if (p.initials) delete next[p.initials]; }
+          return next;
+        });
       })
 
       .subscribe(async (status) => {
@@ -1401,6 +1433,20 @@ export function AppProvider({ children }) {
       ch.untrack();
     }
   }, [isAdmin, managerInitials]);
+
+  // Broadcast which slot this manager currently has open (slot focus presence).
+  // Called by SlotRow when its popover opens/closes.
+  const trackSlotFocus = useCallback((clinicId, slotType) => {
+    const ch = rtChannelRef.current;
+    if (!ch || !managerInitials) return;
+    ch.track({ initials: managerInitials, joinedAt: Date.now(), focusSlot: { clinicId, slotType } });
+  }, [managerInitials]);
+
+  const untrackSlotFocus = useCallback(() => {
+    const ch = rtChannelRef.current;
+    if (!ch || !managerInitials) return;
+    ch.track({ initials: managerInitials, joinedAt: Date.now() });
+  }, [managerInitials]);
 
   // ─── Absence load + realtime ─────────────────
   useEffect(() => {
@@ -1591,13 +1637,69 @@ export function AppProvider({ children }) {
       if (result.status === 'ok' && result.data) {
         let loaded = result.data;
 
-        // One-time migration: fix rotation order — restore Yadi at pos 0,
-        // swap Alondra/Lizbeth. Anchor: 07/20/2026 = ISO week 2026-W30.
+        // ── On-call rotation migrations ──
+        // All migrations modify `loaded` in memory only.
+        // A single DB save happens at the end to avoid async race conditions
+        // (prior approach: multiple fire-and-forget saves could race, v1 overwriting v6).
+        let oncallMigrationRan = false;
+
+        // v1: mark as done so it never re-runs, but do NOT re-apply it —
+        // applying the old Yadi/Jocelyn rotation would race with v7 below.
         if (!localStorage.getItem('shiftcraft.migration.oncall_rotation_v1')) {
-          const TARGET_ROTATION = ['Yadi', 'Itzel', 'Alondra', 'Lizbeth', 'Jocelyn', 'Jaron'];
-          loaded = { ...loaded, rotation: TARGET_ROTATION, blockWeeks: 4, anchorWeek: '2026-W30' };
-          saveOncallSettingsDB(loaded); // fire-and-forget
           try { localStorage.setItem('shiftcraft.migration.oncall_rotation_v1', '1'); } catch { /* ignore */ }
+        }
+
+        // Clear all prior bad migration keys.
+        try {
+          localStorage.removeItem('shiftcraft.migration.oncall_rotation_v2');
+          localStorage.removeItem('shiftcraft.migration.oncall_rotation_v3');
+          localStorage.removeItem('shiftcraft.migration.oncall_rotation_v4');
+          localStorage.removeItem('shiftcraft.migration.oncall_rotation_v5');
+          localStorage.removeItem('shiftcraft.migration.oncall_rotation_v6');
+        } catch { /* ignore */ }
+
+        // v7: definitive rotation — Jocelyn→Tiffany, Yadi→Thao, Alondra→Alondra R.
+        // Same positions in array so anchor W30 + blockWeeks 4 math produces correct dates:
+        //   W42-W45 → Lizbeth  (Oct 12 – Nov 8)
+        //   W46-W49 → Tiffany  (Nov 9  – Dec 6)   replaces Jocelyn
+        //   W50-W53 → Jaron    (Dec 7  – Jan 3)
+        //   W01-W04 → Thao     (Jan 4  – Jan 31)  replaces Yadi
+        //   W05-W08 → Itzel    (Feb 1  – Feb 28)
+        //   W09-W12 → Alondra R.(Mar 1 – Mar 28)
+        //   W13-W16 → Lizbeth  (Mar 29 – Apr 25)
+        if (!localStorage.getItem('shiftcraft.migration.oncall_rotation_v7')) {
+          const departing = new Set(['jocelyn', 'yadi']);
+          loaded = {
+            ...loaded,
+            rotation: ['Thao', 'Itzel', 'Alondra R.', 'Lizbeth', 'Tiffany', 'Jaron'],
+            blockWeeks: 4,
+            anchorWeek: '2026-W30',
+            techDateOverrides: (loaded.techDateOverrides ?? []).filter(
+              e => !departing.has((e.person ?? '').trim().toLowerCase())
+            ),
+          };
+          oncallMigrationRan = true;
+          // Delete any fake week-keyed overrides written by v2–v5.
+          const fakeKeys = [
+            '2026-W42','2026-W43','2026-W44','2026-W45',
+            '2026-W46','2026-W47','2026-W48','2026-W49',
+            '2026-W50','2026-W51','2026-W52','2026-W53',
+            '2027-W01','2027-W02','2027-W03','2027-W04',
+            '2027-W05','2027-W06','2027-W07','2027-W08',
+            '2027-W09','2027-W10','2027-W11','2027-W12',
+            '2027-W13','2027-W14','2027-W15',
+          ];
+          for (const week_key of fakeKeys) {
+            deleteOncallOverrideDB(week_key); // fire-and-forget
+          }
+          setOncallOverrides(prev =>
+            (prev ?? []).filter(o => !fakeKeys.includes(o.week_key))
+          );
+          try { localStorage.setItem('shiftcraft.migration.oncall_rotation_v7', '1'); } catch { /* ignore */ }
+        }
+
+        if (oncallMigrationRan) {
+          saveOncallSettingsDB(loaded); // single save — no race condition
         }
 
         // One-time migration: seed Doctor On Call schedule if not yet present
@@ -2720,7 +2822,7 @@ export function AppProvider({ children }) {
       changelog, clearChangelog, addLog,
       placementHistory, dismissedPatterns, historyScores,
       dismissPattern, undismissPattern,
-      presentManagers, conflictToast, setConflictToast,
+      presentManagers, focusedSlots, trackSlotFocus, untrackSlotFocus, conflictToast, setConflictToast,
       absences, addAbsence, editAbsence, removeAbsence,
       calendarOverrides, addCalendarOverride, removeCalendarOverride,
       oncall, saveOncall, oncallOverrides, saveOncallOverride, deleteOncallOverride,

@@ -5,11 +5,34 @@
 
 ---
 
+## Fixed This Session (2026-10-14, continued)
+
+### 2. On-call rotation restructure — Jocelyn + Yadi departed; Tiffany + Thao join
+- **Migration v2** added to `AppContext.jsx` (one-time, localStorage-gated).
+- New rotation order: `['Lizbeth', 'Jaron', 'Itzel', 'Alondra S.', 'Tiffany', 'Thao']`
+  - "Alondra" renamed to "Alondra S." in rotation to distinguish from new hire Alondra R.
+  - Tiffany before Thao per user request; both get ~2–3 month buffer before going on call.
+- Departed staff (Jocelyn, Yadi) stripped from `techDateOverrides` (no longer applicable).
+- Week-keyed overrides written to `oncall_overrides` table for transition period W46 2026 – W15 2027:
+  - W46–W49 (Nov 9 – Dec 6): Jaron
+  - W50–W53 (Dec 7 – Jan 3): Itzel
+  - W01–W04 2027 (Jan 4 – Jan 31): Alondra S.
+  - W05–W08 2027 (Feb 1 – Feb 28): Tiffany
+  - W09–W12 2027 (Mar 1 – Mar 28): Thao
+  - W13–W15 2027 (Mar 29 – Apr 18): Lizbeth
+- All existing coverage switches (techDateOverrides) preserved — they take priority over week-keyed overrides.
+- **File:** `src/context/AppContext.jsx`
+
+### Note: Tiffany + Thao need "On Call" role
+- Add "On Call" role to both Tiffany and Thao's staff cards in Setup so OnCallManager recognizes them.
+
+---
+
 ## Fixed This Session (2026-10-14)
 
 ### 1. Unpublished schedule visible to staff via name search — SECURITY FIX
 - **Root cause:** `PersonOverlay`'s `OverlayInner` computed `boardClinics` by calling `getBoardClinics(data.clinics)` locally, which uses raw live clinic data and completely bypasses the posted-state gate. The context's `boardClinics` is `null` when a week hasn't been posted (staff view), but the overlay never consulted it.
-- **Fix:** `OverlayInner` now pulls `boardClinics` from the context (`useApp()`). When `!isAdmin && boardClinics === null`, the overlay body renders "Schedule Not Yet Posted For This Week." instead of actual assignments. A `boardClinics ?? []` guard prevents crashes in the hours calculation (which is admin-only but still ran).
+- **Fix:** `OverlayInner` now pulls `boardClinics` from the context (`useApp()`). Uniform gate — `boardClinics === null` means "not posted," shown to all roles. A `boardClinics ?? []` guard prevents crashes in the hours calculation.
 - **File:** `src/components/PersonOverlay.jsx`
 
 ---

@@ -145,8 +145,8 @@ function ineligibleReason(person, clinic, slotType, clinics, additionalTasks, al
     const required = OBS_ROLE_FOR_SLOT[slotType];
     if (required && !person.roles.includes(required)) return 'Role not in their list';
   } else {
-    // opener2/closing2 share the same role requirement as opener/closing
-    const roleKey = slotType === 'opener2' ? 'opener' : slotType === 'closing2' ? 'closing' : slotType;
+    // opener2/closing2/scribe2/training2 share the same role requirement as their base slot
+    const roleKey = slotType === 'opener2' ? 'opener' : slotType === 'closing2' ? 'closing' : slotType === 'scribe2' ? 'scribe' : slotType === 'training2' ? 'training' : slotType;
     if (!person.roles.map(r => r.toLowerCase()).includes(roleKey)) return 'Role not in their list';
   }
 

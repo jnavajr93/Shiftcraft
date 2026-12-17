@@ -152,6 +152,56 @@ export function blankSlotMap(clinics) {
   return map;
 }
 
+// ─── mergeForConflictRetry ────────────────────────────────────────────────────
+
+/**
+ * Merge a DB (winner) slot map with a local (loser) slot map for use in
+ * the conflict-retry path of doSaveWeek.
+ *
+ * Strategy — preserve both managers' work:
+ *   • __clinicConfig, __tasks : use LOCAL (the person editing owns config/task defs)
+ *   • task:${id}              : use LOCAL when non-null; keep DB otherwise
+ *   • clinic slots (objects)  : per-slot —
+ *       - local has a person  → use local (manager's explicit assignment wins)
+ *       - local has null/empty → keep DB (don't silently wipe another manager's assignment)
+ *
+ * This prevents the classic concurrent-edit data loss: Manager B retries with a
+ * stale local map that has Dr. B FD empty (because they never received Manager A's
+ * Giselle assignment), overwriting Manager A's work.  The retry now preserves
+ * Giselle while still applying Manager B's own slot changes.
+ */
+export function mergeForConflictRetry(dbMap, localMap) {
+  const merged = { ...dbMap };
+  for (const [key, localVal] of Object.entries(localMap)) {
+    if (key === '__clinicConfig' || key === '__tasks') {
+      merged[key] = localVal;
+      continue;
+    }
+    if (key.startsWith('task:')) {
+      if (localVal !== null && localVal !== undefined) merged[key] = localVal;
+      continue;
+    }
+    // Clinic slot object: merge slot by slot
+    if (localVal && typeof localVal === 'object' && !Array.isArray(localVal)) {
+      const dbSlots = (dbMap[key] && typeof dbMap[key] === 'object') ? dbMap[key] : {};
+      const mergedSlots = { ...dbSlots };
+      for (const [slotType, sv] of Object.entries(localVal)) {
+        const localPid = getSlotPersonId(sv);
+        if (localPid !== null && localPid !== undefined) {
+          // Local has an explicit assignment — apply it over the DB value.
+          mergedSlots[slotType] = sv;
+        }
+        // Local is null/empty — keep the DB value so we don't wipe another manager's
+        // assignment that we simply never received via Realtime (stale local state).
+      }
+      merged[key] = mergedSlots;
+    } else if (localVal !== null && localVal !== undefined) {
+      merged[key] = localVal;
+    }
+  }
+  return merged;
+}
+
 // ─── hasAnyAssignment ─────────────────────────────────────────────────────────
 
 export function hasAnyAssignment(map) {

@@ -286,6 +286,37 @@ function PostValidationModal({ violations, onClose, onJump, setActiveTab }) {
   );
 }
 
+// ─── Post warnings modal (soft warnings — can still post) ────────────────────
+function PostWarningsModal({ warnings, onPostAnyway, onCancel }) {
+  return (
+    <div className="overlay-backdrop" style={{ zIndex: 260 }} onClick={e => { if (e.target === e.currentTarget) onCancel(); }}>
+      <div className="overlay-modal" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
+        <div className="overlay-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <AlertCircle size={16} style={{ color: 'var(--amber)' }} />
+            <span style={{ fontWeight: 600, fontSize: 15 }}>Warning — Missing Scribe</span>
+          </div>
+          <button className="overlay-close" onClick={onCancel}><X size={16} /></button>
+        </div>
+        <div className="overlay-body" style={{ maxHeight: 240, overflowY: 'auto' }}>
+          <ul style={{ listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {warnings.map((v, i) => (
+              <li key={i} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '6px 8px', fontSize: 13, lineHeight: 1.4, color: 'var(--amber)' }}>
+                <span style={{ flexShrink: 0, marginTop: 1 }}>●</span>
+                <span>{v.label}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div style={{ padding: '12px 24px', borderTop: '0.5px solid var(--border)', display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <button className="btn" onClick={onCancel}>Cancel</button>
+          <button className="btn btn-primary" style={{ minHeight: 40 }} onClick={onPostAnyway}>Post Anyway</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ─── Post confirmation modal ─────────────────
 function PostConfirmModal({ weekLabel, onConfirm, onCancel }) {
   return (
@@ -934,13 +965,18 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
     const { data: absences } = await fetchAbsencesForWeek(weekMonday);
     const crossConflicts = detectCrossboardConflicts(triageData, data.clinics, data.people)
       .map(c => ({ type: 'crossboard', personName: c.personName, day: c.day, label: `${c.personName} is scheduled on both Triage and Clinic Floor on ${c.day} — remove one before posting` }));
-    const violations = [
+    const allViolations = [
       ...getPostViolations(data.clinics, data.people, absences ?? [], weekMonday, doctorOffClinicIds),
       ...crossConflicts,
     ];
-    if (violations.length > 0) {
-      setPostViolations(violations);
+    const hardViolations = allViolations.filter(v => !v.warning);
+    const softWarnings   = allViolations.filter(v =>  v.warning);
+    if (hardViolations.length > 0) {
+      setPostViolations(hardViolations);
       setShowPostModal('violations');
+    } else if (softWarnings.length > 0) {
+      setPostViolations(softWarnings);
+      setShowPostModal('warnings');
     } else {
       setShowPostModal('confirm');
     }
@@ -1683,6 +1719,13 @@ export default function TopBar({ activeTab, setActiveTab, setupSection, setSetup
           onClose={() => setShowPostModal(null)}
           onJump={handleViolationJump}
           setActiveTab={setActiveTab}
+        />
+      )}
+      {showPostModal === 'warnings' && (
+        <PostWarningsModal
+          warnings={postViolations}
+          onPostAnyway={() => setShowPostModal('confirm')}
+          onCancel={() => setShowPostModal(null)}
         />
       )}
       {showPostModal === 'confirm' && (

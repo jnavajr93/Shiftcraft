@@ -147,7 +147,6 @@ export async function saveWeekSlotMap(weekStr, map, loadedVersion = null) {
   })
   if (error) {
     // RPC not found (pre-migration) — fall back to unconditional upsert.
-    // No concurrency protection yet, but saves succeed so nothing is lost.
     const { error: e2 } = await supabase
       .from('schedule_data')
       .upsert(

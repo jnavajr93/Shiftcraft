@@ -1281,7 +1281,7 @@ function WeekRow({ week, viewMonth, absences, closures, personByKey, todayStr, o
     thisMonthStart != null && end >= thisMonthStart && start <= thisMonthEnd;
 
   const weekAbsences = absences
-    .filter(a => isAdmin && a.end_date >= weekStart && a.start_date <= weekEnd
+    .filter(a => a.end_date >= weekStart && a.start_date <= weekEnd
       && activeCategories.has(canonicalType(a.type))
       && (canonicalType(a.type) !== 'Request' || isAdmin)
       && inThisMonth(a.start_date, a.end_date))

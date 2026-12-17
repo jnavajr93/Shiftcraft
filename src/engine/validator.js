@@ -430,9 +430,12 @@ export function findStaffingGaps(clinics) {
       }
 
       // Tech checks — exempt for Dr. B
+      const isDrS = c.provider === 'Dr. S';
       if (!isDrB) {
-        if (!getSlotPersonId(c.slots?.scribe)) {
-          violations.push({ label: `${c.location} ${c.day} (${c.provider}): no scribe assigned`, clinicId: c.id });
+        // Dr. S (Skibell): missing scribe is a soft warning — can still post
+        const hasScribe = getSlotPersonId(c.slots?.scribe) || getSlotPersonId(c.slots?.scribe2);
+        if (!hasScribe) {
+          violations.push({ label: `${c.location} ${c.day} (${c.provider}): no scribe assigned`, clinicId: c.id, warning: isDrS });
         }
         if (!getSlotPersonId(c.slots?.opener) && !getSlotPersonId(c.slots?.closing)) {
           violations.push({ label: `${c.location} ${c.day} (${c.provider}): no opener or closer assigned`, clinicId: c.id });

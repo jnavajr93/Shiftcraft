@@ -41,27 +41,20 @@ export default function MobileStaffView({ onPersonClick, onOpenOnCallRotation, b
 
   // Item 1: Dedupe by name — one suggestion per unique person; prefer tech record for color.
   // Clinic tab: exclude triage staff. Triage tab: triage-only (handled separately below).
+  // Unified suggestions — all staff, both tabs. Deduped by name; prefer tech record for color.
   const nameSuggestions = nameSearch.trim()
     ? Object.values(
         (data.people ?? [])
-          .filter(p => p.staffType !== 'triage' && p.name.toLowerCase().includes(nameSearch.toLowerCase()))
+          .filter(p => p.name.toLowerCase().includes(nameSearch.toLowerCase()))
           .reduce((acc, p) => {
             const key = p.name.toLowerCase();
-            // Keep tech (non-admin) record so color is correct; overwrite admin if tech seen later
             if (!acc[key] || (p.staffType ?? 'tech') !== 'admin') acc[key] = p;
             return acc;
           }, {})
       )
     : [];
 
-  // Triage tab suggestions — triage staff only, deduped by name
-  const triageSuggestions = nameSearch.trim()
-    ? Object.values(
-        (data.people ?? [])
-          .filter(p => p.staffType === 'triage' && p.name.toLowerCase().includes(nameSearch.toLowerCase()))
-          .reduce((acc, p) => { acc[p.name.toLowerCase()] = p; return acc; }, {})
-      )
-    : [];
+  const triageSuggestions = nameSuggestions;
 
   // Selecting a name from suggestions: save it for the "My Schedule" button,
   // then open PersonOverlay directly (combined view, correct for dual-role staff).
@@ -378,7 +371,7 @@ function MobileClinicCard({ clinic, people, onPersonClick }) {
             const label = getSlotLabel(slotType, clinic.location);
 
             let time = '';
-            if (slotType === 'scribe') {
+            if (slotType === 'scribe' || slotType === 'scribe2') {
               time = formatScribeTimeDisplay(slotVal) ?? '1st Patient – Close';
             } else if (slotType === 'opener' || slotType === 'opener2') {
               time = formatOpenerTimeDisplay(clinic, slotVal);

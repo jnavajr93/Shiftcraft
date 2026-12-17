@@ -1,12 +1,13 @@
 export const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
 export const ROLES = ['Scribe', 'Opener', 'Middle', 'Closing', 'Training', 'Pre-Op/PACU', 'Sterile Processing', 'Circulator', 'Scrub Tech'];
-export const SLOT_TYPES = ['openingFrontDesk', 'closingFrontDesk', 'frontDesk', 'scribe', 'opener', 'opener2', 'closing', 'closing2', 'middle', 'training', 'training2'];
+export const SLOT_TYPES = ['openingFrontDesk', 'closingFrontDesk', 'frontDesk', 'scribe', 'scribe2', 'opener', 'opener2', 'closing', 'closing2', 'middle', 'training', 'training2'];
 
 export const SLOT_DISPLAY_LABELS = {
   openingFrontDesk: 'Open FD',
   closingFrontDesk: 'Close FD',
   frontDesk: 'Front Desk',
   scribe: 'Scribe',
+  scribe2: 'Scribe #2',
   opener: 'Opener',
   opener2: 'Opener #2',
   closing: 'Closing',
@@ -161,7 +162,8 @@ export function formatClosingFDOverlayDisplay(slotVal) {
 export function formatClosingOverlayDisplay(slotVal, clinic) {
   const obj = (slotVal && typeof slotVal === 'object') ? slotVal : {};
   const startStr = obj.start != null ? minutesToTime(obj.start) : minutesToTime(Math.max(540, clinic?.startTime ?? 540));
-  return `${startStr} – Close`;
+  const endStr = (obj.end != null && obj.end !== 'close') ? minutesToTime(obj.end) : 'Close';
+  return `${startStr} – ${endStr}`;
 }
 
 export function formatScribeTimeDisplay(slotVal) {
@@ -209,8 +211,9 @@ function rawSlotHours(clinic, slotType) {
       const e = obj.end   != null ? obj.end   : (endTime + 90);  // 1.5h post-clinic buffer
       return (e - s) / 60;
     }
-    case 'scribe': {
-      const sv = clinic.slots?.scribe;
+    case 'scribe':
+    case 'scribe2': {
+      const sv = clinic.slots?.[slotType];
       const scriberStart = (sv && typeof sv === 'object') ? (sv.start ?? null) : null;
       const scriberEnd = (sv && typeof sv === 'object') ? (sv.end ?? null) : null;
       const startMin = scriberStart ?? startTime;
@@ -304,10 +307,10 @@ export function getRenderedSlotEntries(clinic) {
     return Object.entries(clinic.slots ?? {}).filter(([k]) => OBS_SLOT_TYPES.includes(k));
   }
   const activeFD = new Set(getActiveFDSlots(clinic));
-  // opener2/closing2 only active on Scottsdale Friday clinics
+  // opener2/closing2/scribe2 only active on Scottsdale Friday clinics
   const isScottsdaleFri = clinic.location === 'Scottsdale' && clinic.day === 'Fri';
   return Object.entries(clinic.slots ?? {}).filter(([k]) => {
-    if (k === 'opener2' || k === 'closing2') return isScottsdaleFri;
+    if (k === 'opener2' || k === 'closing2' || k === 'scribe2') return isScottsdaleFri;
     return !ALL_FD_SLOT_KEYS.has(k) || activeFD.has(k);
   });
 }
@@ -394,7 +397,8 @@ export function getAssignmentsForPerson(nameKey, day, people, clinics) {
  */
 export function roleBufferRange(roleId, baseStart, baseEnd, providerName = '') {
   switch (roleId) {
-    case 'scribe':           return { start: baseStart,               end: baseEnd + 75 };
+    case 'scribe':
+    case 'scribe2':          return { start: baseStart,               end: baseEnd + 75 };
     case 'closing':
     case 'closing2':         return { start: Math.max(540, baseStart), end: baseEnd + 75 };
     case 'opener':
